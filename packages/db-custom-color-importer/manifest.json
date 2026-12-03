@@ -1,6 +1,5 @@
 {
   "name": "🚅 DB Custom Color Importer",
-  "id": "1597563288470640613",
   "api": "1.0.0",
   "main": "dist/index.js",
   "ui": "dist/index.html",
