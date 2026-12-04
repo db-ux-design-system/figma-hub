@@ -4,12 +4,13 @@ This plugin imports the custom color variables from Theme Builder Export.
 
 ## Features
 
-- Import custom color variables
-- Create Figma variables and modes
-- Create collections with aliases
-- **Automatic variable grouping**: Variables with common prefixes are organized into nested groups using slashes (e.g., `db-poi-db-services` → `db-poi/db-services`)
-- **Flexible prefix handling**: Prefix dialog is always shown, allowing you to specify or adjust the prefix even when importing into existing collections
-- **Smart group creation**: Missing variable groups are automatically created during import
+- Import the Theme Builder download directly as ZIP file or the `theme.tokens.json` from it (older `*-figma-custom-colors.json` exports are still supported)
+- Semantic mappings and transparent colors are read from `theme.tokens.json`, so changes in the Theme Builder are applied on the next import
+- Select which custom colors to import, the DB default colors of the download are skipped
+- Update existing custom foundations and add new color families to them (variable IDs and bindings are kept)
+- Create a new custom foundation with Theme, Mode and Colors collections
+- **Automatic variable grouping**: Families starting with the variable prefix are organized into nested groups (e.g., `dibe-br-color-01` → `dibe/br-color-01`)
+- **Automatic migration**: Variables with the flat naming of earlier versions are renamed to the grouped naming (IDs and bindings are kept)
 
 ## Usage
 
@@ -19,53 +20,41 @@ Before using this plugin, create your custom color palette in the [DB UX Theme B
 
 1. Visit the Theme Builder
 2. Create or customize your color palette
-3. Export the color configuration as JSON file
+3. Download the theme
 
-Note: **DB Products**: Only use [secondary colors](https://marketingportal.extranet.deutschebahn.com/marketingportal/Marke-und-Design/Basiselemente/Farbe/Sekundaerfarben) from the DB brand palette for custom colors
+Note: **DB Products**: Only use secondary colors from the DB brand palette for custom colors.
 
-### 2. Import the JSON File
+### 2. Select the File
 
 1. Open the plugin in Figma
-2. Click "select file" and choose your exported JSON file from Theme Builder (Utils/XYZ-figma-custom-colors.json)
-3. (Optional) Check **"Delete existing color variables"** if you want to start fresh
-4. Click **"Import variables"**
+2. Select the downloaded ZIP file, or `theme.tokens.json` from the unzipped download
+3. Select the **Custom colors** to import. Only custom colors can be imported, the DB default colors of the download (brand, neutral, blue, …, informational, …) are provided by the DB UX Core Foundation library and are skipped. In existing foundations, families are marked "(update)" or "(new)".
+4. (Optional) Check **"Delete existing color variables"** if you want to start fresh
+5. Click **"Import variables"**
 
-### 3. Confirm the Prefix
+### 3. Prefix
 
-After selecting your file, the plugin will prompt you to specify a prefix for your collections, variables, and modes:
+- **Existing foundation**: If the file already contains `<prefix>-Theme`, `<prefix>-Mode` and `<prefix>-Colors`, the colors are added to these collections and their prefix is used.
+- **New foundation**: Enter the prefix for the collections and variable groups. The plugin suggests it from the file name of older exports (e.g. `DB-RITheme-figma-custom-colors.json` → `ri`) or from the color family names.
 
-1. The plugin will suggest a prefix based on your color family names or filename
-2. You can confirm the suggested prefix or enter a custom one
-3. Click **"Confirm and Import"** to proceed
+**Grouping:** If all selected families share a prefix, it is split off as its own group:
 
-**Important:** The prefix is used to organize your color variables into logical groups:
-
-- Variables with common prefixes are automatically grouped using slashes
-- Example: `db-poi-db-services` becomes `db-poi/db-services`
-- Example: `db-poi-services` becomes `db-poi/services`
-
-This grouping makes it easier to navigate and manage your color variables in Figma.
-
-**Prefix behavior:**
-
-- **New imports**: The prefix creates new collections and variable groups
-- **Existing collections**: The prefix is used to add new color families to existing collections
-- **Multiple prefixes**: You can import different color families with different prefixes into the same collections
-
-The plugin automatically extracts the prefix from your color family names or filename, so in most cases the suggested prefix is correct and can be used as-is.
+- Example: `dibe-br-color-01` becomes `dibe/br-color-01`
+- Example: `db-poi-services` becomes `db/poi-services`
+- Families without a common prefix (e.g. `lilac`, `test1`) keep their name
 
 ### 4. What Happens During Import
 
 The plugin creates three variable collections in your Figma file:
 
-#### Collection 1: Theme
+#### Collection 1: `<prefix>-Theme`
 
-- Contains all raw color values from your JSON
-- Organized by color family (e.g., `colors/blue/1`, `colors/blue/2`, etc.)
+- Contains all raw color values, one mode `Value`
+- Organized by color family (e.g., `<prefix>-colors/lilac/0`, `<prefix>-colors/dibe/br-color-01/0`)
 - Hidden from publishing
 - Used as source for other collections
 
-#### Collection 2: Mode
+#### Collection 2: `<prefix>-Mode`
 
 - Contains light and dark mode variants
 - Maps base colors to display modes
@@ -73,7 +62,7 @@ The plugin creates three variable collections in your Figma file:
 - Provides mode-specific color references
 - Used as source for other collections
 
-#### Collection 3: Colors
+#### Collection 3: `<prefix>-Colors`
 
 - Contains the final adaptive color variables
 - Includes modes for:
@@ -81,10 +70,10 @@ The plugin creates three variable collections in your Figma file:
   - **[Your Color Families]**: One mode per imported color family
 - Published and ready to use in your designs
 - Organized by semantic naming:
-  - `custom-adaptive/bg/*` - Background colors (scoped to fills)
-  - `custom-adaptive/on-bg/*` - Foreground colors (scoped to text, stroke, effects)
-  - `custom-adaptive/origin/*` - Origin colors
-  - `custom-adaptive/on-origin/*` - On-origin colors
+  - `<prefix>-adaptive/bg/*` - Background colors (scoped to fills)
+  - `<prefix>-adaptive/on-bg/*` - Foreground colors (scoped to text, stroke, effects)
+  - `<prefix>-adaptive/origin/*` - Origin colors
+  - `<prefix>-adaptive/on-origin/*` - On-origin colors
 
 ### 5. Using the Imported Colors
 
@@ -93,7 +82,7 @@ After import, you can use the colors in your designs:
 #### Using Custom Colors in Local Components
 
 1. Select a layer in Figma
-2. In the color picker, choose from the **Colors** collection
+2. In the color picker, choose from the **`<prefix>-Colors`** collection
 3. Switch between modes to see your custom color families
 4. The colors automatically adapt between light and dark modes
 
@@ -103,13 +92,13 @@ To use your custom colors with DB Components (e.g., DBButton, DBTag), you need t
 
 1. **Create a local component** (e.g., `CustomTag`) that contains a DB Component instance (e.g., `DBTag`)
 2. **Add all necessary variants** that match the original component (interactive states, sizes, etc.)
-3. **Override the color variables**: Replace the `db-adaptive/*` color variables with your `custom-adaptive/*` equivalents
+3. **Override the color variables**: Replace the `db-adaptive/*` color variables with your `<prefix>-adaptive/*` equivalents
 4. **Use your local component** in your designs instead of the original DB Component
 
 **Example workflow:**
 
 - Original: `DBTag` uses `db-adaptive/bg/basic/level-1/default`
-- Custom: `CustomTag` overrides this with `custom-adaptive/bg/basic/level-1/default`
+- Custom: `CustomTag` overrides this with `<prefix>-adaptive/bg/basic/level-1/default`
 - Result: Your custom colors are applied while maintaining all component functionality
 
 This approach ensures your custom colors work seamlessly with the DB Design System components while preserving all interactive states and behaviors.
@@ -119,6 +108,9 @@ This approach ensures your custom colors work seamlessly with the DB Design Syst
 **Delete existing color variables:**
 
 - ✅ **Checked**: Removes all existing custom color collections and creates them fresh
+
+⚠️ Recreating gives all variables new IDs. Files and components using this library lose their color bindings.
+
 - ❌ **Unchecked**: Synchronizes/updates existing variables (default)
 
 Use the delete option when:

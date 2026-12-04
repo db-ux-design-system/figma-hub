@@ -1,47 +1,47 @@
-import { handleImportJson } from "./utils/variables";
+import { AnalyzeMessage, ImportMessage } from "./types";
+import { MESSAGES } from "./config";
+import { handleAnalyze, handleImport } from "./utils/variables";
+import { findFoundation } from "./utils/collections";
 import { log } from "./utils/logger";
 
-figma.showUI(__html__, { width: 500, height: 380 });
+figma.showUI(__html__, { width: 520, height: 640 });
 
-figma.ui.onmessage = async (msg) => {
-  if (msg.type === "check-existing-prefix") {
-    await checkExistingPrefix(msg);
-  } else if (msg.type === "import-json") {
-    await handleImportJson(msg);
+const errorMessage = (e: unknown) =>
+  e instanceof Error ? e.message : String(e);
+
+figma.ui.onmessage = async (
+  msg: { type: string } & Record<string, unknown>,
+) => {
+  if (msg.type === "close") {
+    figma.closePlugin();
+    return;
+  }
+
+  if (msg.type === "analyze") {
+    try {
+      const { data, fileName } = msg as unknown as AnalyzeMessage;
+      const analysis = await handleAnalyze(data);
+      figma.ui.postMessage({ type: "analysis", ...analysis, fileName });
+    } catch (e) {
+      log.error("Analyze failed", e, "onmessage");
+      figma.ui.postMessage({ type: "error", message: errorMessage(e) });
+    }
+    return;
+  }
+
+  if (msg.type === "import") {
+    try {
+      const result = await handleImport(msg as unknown as ImportMessage);
+      figma.notify(MESSAGES.SUCCESS_SYNCED);
+      figma.ui.postMessage({
+        type: "import-done",
+        result,
+        foundation: await findFoundation(),
+      });
+    } catch (e) {
+      log.error("Import failed", e, "onmessage");
+      figma.notify(MESSAGES.ERROR_PREFIX + errorMessage(e), { error: true });
+      figma.ui.postMessage({ type: "error", message: errorMessage(e) });
+    }
   }
 };
-
-async function checkExistingPrefix(msg: { proposedPrefix: string }) {
-  try {
-    const localCollections =
-      await figma.variables.getLocalVariableCollectionsAsync();
-
-    // Look for existing Theme, Mode, or Colors collections
-    const existingCollections = localCollections.filter(
-      (c) =>
-        c.name.endsWith("-Theme") ||
-        c.name.endsWith("-Mode") ||
-        c.name.endsWith("-Colors"),
-    );
-
-    if (existingCollections.length > 0) {
-      // Extract prefix from first existing collection
-      const firstCollection = existingCollections[0];
-      const existingPrefix = firstCollection.name.split("-")[0].toLowerCase();
-      const proposedPrefix = msg.proposedPrefix.toLowerCase();
-
-      // If prefixes are different, send warning
-      if (existingPrefix !== proposedPrefix && existingPrefix !== "custom") {
-        log.warn(
-          `Prefix mismatch: existing="${existingPrefix}", proposed="${proposedPrefix}"`,
-          "checkExistingPrefix",
-        );
-        figma.ui.postMessage({
-          existingPrefix: existingPrefix,
-        });
-      }
-    }
-  } catch (e) {
-    log.error("Error checking existing prefix", e, "checkExistingPrefix");
-  }
-}

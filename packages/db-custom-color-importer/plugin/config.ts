@@ -52,6 +52,42 @@ export function getScopesForMapping(name: string): VariableScope[] {
   return SCOPES.NONE;
 }
 
+/**
+ * Color families of the DB Theme (@db-ux/db-theme 7.3.1). They are part of every
+ * Theme Builder download, are provided by the DB UX Core Foundation library and
+ * therefore cannot be imported as custom colors.
+ * Keep this list in sync when the DB Theme gets new color families.
+ */
+export const DB_DEFAULT_FAMILIES = [
+  "brand",
+  "lilac",
+  "neutral",
+  "yellow",
+  "orange",
+  "red",
+  "burgundy",
+  "pink",
+  "violet",
+  "blue",
+  "cyan",
+  "turquoise",
+  "green",
+  "informational",
+  "successful",
+  "warning",
+  "critical",
+];
+
+export function isDbDefaultFamily(name: string) {
+  return DB_DEFAULT_FAMILIES.includes(name.toLowerCase());
+}
+
+/**
+ * Semantic tokens and their DB UX Core Foundation library keys
+ * (collection "Color", variables "db-adaptive/<name>").
+ * The light/dark steps are only used for exports without semantic tokens
+ * (legacy *-figma-custom-colors.json). theme.tokens.json brings its own mapping.
+ */
 export const MAPPINGS: Mapping[] = [
   {
     name: "bg/basic/level-1/default",
@@ -295,8 +331,8 @@ export const MAPPINGS: Mapping[] = [
   },
   {
     name: "on-bg/basic/emphasis-50/default",
-    light: 12,
-    dark: 3,
+    light: 9,
+    dark: 5,
     key: "bb22fcc29f4e0e01a03649f1dc2bb37e58a0dd38",
   },
   {
@@ -351,7 +387,7 @@ export const MAPPINGS: Mapping[] = [
     name: "origin/pressed",
     light: "origin-light-pressed",
     dark: "origin-dark-pressed",
-    key: "1ae8186772215deaa543ef9d940ffad8677a126e",
+    key: "803d6515d840cab89643e6ad9179e1549b3b5149",
   },
   {
     name: "on-origin/default",

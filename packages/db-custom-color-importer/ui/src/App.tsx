@@ -1,275 +1,306 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   DBButton,
-  DBInput,
-  DBStack,
-  DBInfotext,
   DBCheckbox,
+  DBInfotext,
+  DBInput,
   DBNotification,
+  DBStack,
 } from "@db-ux/react-core-components";
+import { findThemeFile, isZip, readZip } from "./utils/zip";
+
+interface FoundationInfo {
+  themePrefix: string;
+  collections: string[];
+  families: string[];
+}
+
+interface FamilySummary {
+  name: string;
+  isCustom: boolean;
+}
+
+interface ImportResult {
+  created: number;
+  updated: number;
+  migrated: number;
+  addedFamilies: string[];
+  updatedFamilies: string[];
+  collections: string[];
+  warnings: string[];
+}
+
+type Feedback =
+  | { kind: "success"; result: ImportResult }
+  | { kind: "error"; message: string };
+
+const THEME_BUILDER_URL =
+  "https://design-system.deutschebahn.com/theme-builder/";
+
+const post = (pluginMessage: Record<string, unknown>) =>
+  parent.postMessage({ pluginMessage }, "*");
+
+const sanitizePrefix = (value: string) =>
+  value.replace(/[^a-zA-Z0-9-]/g, "").toLowerCase();
+
+/**
+ * Common prefix of the color family names, e.g. "dibe" for
+ * "dibe-br-color-01" and "dibe-behandlung-bg". Null if they differ.
+ */
+function extractPrefixFromFamilies(names: string[]): string | null {
+  const prefixes = names
+    .map((name) => name.match(/^([a-zA-Z0-9]+)-/)?.[1]?.toLowerCase())
+    .filter((p): p is string => !!p);
+  if (prefixes.length === 0 || prefixes.length !== names.length) return null;
+  return prefixes.every((p) => p === prefixes[0]) ? prefixes[0] : null;
+}
+
+/** Theme prefix from legacy export file names, e.g. "DB-RITheme-figma.json" -> "ri". */
+function extractPrefixFromFilename(filename: string): string {
+  const nameWithoutExt = filename
+    .split(/[/›]/)
+    .pop()!
+    .trim()
+    .replace(/\.(json|zip)$/i, "");
+  const knownPrefixes = ["DB", "Whitelabel", "S-Bahn", "sab"];
+  const withKnownPrefix = nameWithoutExt.match(
+    new RegExp(`^(${knownPrefixes.join("|")})[-\\s]+(.+?)Theme-figma`, "i"),
+  );
+  const direct = nameWithoutExt.match(/^(.+?)Theme-figma/i);
+  const prefix = withKnownPrefix?.[2] ?? direct?.[1] ?? "";
+  return prefix.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+}
+
+/** Returns the JSON text and its file name, from a .json file or a Theme Builder .zip download. */
+async function readThemeFile(file: File) {
+  const buffer = await file.arrayBuffer();
+  if (!isZip(buffer)) {
+    return { text: new TextDecoder().decode(buffer), name: file.name };
+  }
+  const entry = findThemeFile(readZip(buffer));
+  if (!entry) {
+    throw new Error(
+      "No theme.tokens.json found in the ZIP file. Please select the download from the Theme Builder.",
+    );
+  }
+  return { text: await entry.read(), name: `${file.name} › ${entry.name}` };
+}
+
+function FamilyList({ title, names }: { title: string; names: string[] }) {
+  if (names.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-fix-2xs">
+      <h2 className="text-sm font-bold">
+        {title} ({names.length})
+      </h2>
+      <ul className="list-disc ml-fix-md text-sm">
+        {names.map((name) => (
+          <li key={name}>{name}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ResultView({
+  result,
+  onImportAnother,
+  onClose,
+}: {
+  result: ImportResult;
+  onImportAnother: () => void;
+  onClose: () => void;
+}) {
+  const unchanged =
+    result.created === 0 && result.updated === 0 && result.migrated === 0;
+  return (
+    <DBStack gap="medium">
+      <div style={{ inlineSize: "100%" }}>
+        <DBNotification
+          semantic="successful"
+          variant="standalone"
+          headline="Import complete"
+          ariaLive="polite"
+        >
+          {unchanged
+            ? "All variables are already up to date."
+            : `${result.collections.join(", ")} have been updated.`}
+        </DBNotification>
+      </div>
+
+      <dl className="grid grid-cols-[auto_1fr] gap-x-fix-md gap-y-fix-2xs text-sm">
+        <dt>Variables created</dt>
+        <dd className="font-bold">{result.created}</dd>
+        <dt>Variables updated</dt>
+        <dd className="font-bold">{result.updated}</dd>
+        {result.migrated > 0 && (
+          <>
+            <dt>Migrated to new naming</dt>
+            <dd className="font-bold">{result.migrated}</dd>
+          </>
+        )}
+      </dl>
+
+      <FamilyList title="Added" names={result.addedFamilies} />
+      <FamilyList title="Updated" names={result.updatedFamilies} />
+
+      {result.warnings.length > 0 && (
+        <section className="flex flex-col gap-fix-xs">
+          <h2 className="text-sm font-bold">
+            Warnings ({result.warnings.length})
+          </h2>
+          {result.warnings.map((w) => (
+            <DBInfotext key={w} semantic="warning" size="small">
+              {w}
+            </DBInfotext>
+          ))}
+        </section>
+      )}
+
+      <div className="flex gap-fix-sm">
+        <DBButton icon="upload" variant="brand" onClick={onImportAnother}>
+          Import another file
+        </DBButton>
+        <DBButton variant="ghost" onClick={onClose}>
+          Close
+        </DBButton>
+      </div>
+    </DBStack>
+  );
+}
 
 function App() {
-  const [jsonInput, setJsonInput] = useState("");
+  const [data, setData] = useState<unknown>(null);
+  const [source, setSource] = useState("");
+  const [families, setFamilies] = useState<FamilySummary[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [foundation, setFoundation] = useState<FoundationInfo | undefined>();
+  const [themePrefix, setThemePrefix] = useState("");
   const [deleteMissing, setDeleteMissing] = useState(false);
-  const [feedback, setFeedback] = useState<string>("");
-  const [inputKey, setInputKey] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [showPrefixDialog, setShowPrefixDialog] = useState(false);
-  const [prefixInput, setPrefixInput] = useState("");
-  const [showPrefixWarning, setShowPrefixWarning] = useState(false);
-  const [existingPrefix, setExistingPrefix] = useState("");
-  const [detectedPrefixes, setDetectedPrefixes] = useState<
-    Array<{ value: string; source: string }>
-  >([]);
-  const [showPrefixButtons, setShowPrefixButtons] = useState(true);
-  const [showThemeBuilderInfo, setShowThemeBuilderInfo] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [inputKey, setInputKey] = useState(0);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      const { pluginMessage } = event.data;
-      if (pluginMessage?.feedback) {
-        setFeedback(pluginMessage.feedback);
-        setIsLoading(false);
-        setIsProcessing(false);
-        setDeleteMissing(false);
-        setJsonInput("");
-        setInputKey((k) => k + 1);
-      }
-      if (pluginMessage?.existingPrefix) {
-        setExistingPrefix(pluginMessage.existingPrefix);
-        setShowPrefixWarning(true);
+      const msg = event.data?.pluginMessage;
+      if (!msg) return;
+      switch (msg.type) {
+        case "analysis": {
+          const list: FamilySummary[] = msg.families;
+          const custom = list.map((f) => f.name);
+          setFamilies(list);
+          setSelected(custom);
+          setFoundation(msg.foundation);
+          setThemePrefix(
+            msg.foundation?.themePrefix ??
+              (extractPrefixFromFilename(msg.fileName ?? "") ||
+                extractPrefixFromFamilies(custom) ||
+                ""),
+          );
+          setIsProcessing(false);
+          break;
+        }
+        case "import-done":
+          setFeedback({ kind: "success", result: msg.result });
+          window.scrollTo({ top: 0 });
+          setFoundation(msg.foundation);
+          setIsProcessing(false);
+          setDeleteMissing(false);
+          break;
+        case "error":
+          setFeedback({ kind: "error", message: msg.message });
+          setIsProcessing(false);
+          window.scrollTo({ top: 0 });
+          break;
       }
     };
-
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
   }, []);
 
-  const [fileName, setFileName] = useState("");
+  // Existing collections are reused, so their prefix is fixed.
+  const prefixLocked = !!foundation && !deleteMissing;
+  const effectiveThemePrefix = prefixLocked
+    ? foundation!.themePrefix
+    : sanitizePrefix(themePrefix);
+  const variablePrefix =
+    extractPrefixFromFamilies(selected) ?? effectiveThemePrefix;
+  const groupingExample = selected.find((name) =>
+    name.toLowerCase().startsWith(`${variablePrefix}-`),
+  );
 
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFile = event.target.files?.[0];
-    setFeedback("");
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    setFeedback(null);
+    setData(null);
+    setSource("");
+    setFamilies([]);
+    setSelected([]);
+    if (!file) return;
 
-    if (!selectedFile) {
-      setJsonInput("");
-      setFileName("");
+    let theme: { text: string; name: string };
+    try {
+      theme = await readThemeFile(file);
+    } catch (e) {
+      setFeedback({
+        kind: "error",
+        message: e instanceof Error ? e.message : "Error reading file.",
+      });
       return;
     }
 
-    setFileName(selectedFile.name);
-
-    const reader = new FileReader();
-    reader.onload = (e) => setJsonInput(e.target?.result as string);
-    reader.onerror = () => setFeedback("Error reading file.");
-    reader.readAsText(selectedFile);
+    try {
+      const parsed = JSON.parse(theme.text);
+      setData(parsed);
+      setSource(theme.name);
+      setIsProcessing(true);
+      post({ type: "analyze", data: parsed, fileName: theme.name });
+    } catch {
+      setFeedback({
+        kind: "error",
+        message: `"${theme.name}" does not appear to be a valid JSON.`,
+      });
+    }
   };
 
-  const extractPrefixFromJson = (data: any): string | null => {
-    // Extract prefix from color family names
-    // Example: "dibe-br-color-01" -> "dibe"
-    const colors = data?.colors || {};
-    const colorFamilies = Object.keys(colors);
-
-    if (colorFamilies.length === 0) return null;
-
-    // Extract prefixes from all color family names
-    // Expected format: "prefix-something-color-number" or "prefix-color-number"
-    const prefixes = colorFamilies
-      .map((familyName) => {
-        // Extract the first part before the first dash
-        const match = familyName.match(/^([a-zA-Z0-9]+)(?:-|$)/);
-        return match ? match[1].toLowerCase() : null;
-      })
-      .filter((p) => p !== null);
-
-    if (prefixes.length === 0) return null;
-
-    // Check if all prefixes are the same
-    const firstPrefix = prefixes[0];
-    const allSame = prefixes.every((p) => p === firstPrefix);
-
-    return allSame ? firstPrefix : null;
-  };
-
-  const extractPrefixFromFilename = (filename: string): string => {
-    if (!filename) return "";
-
-    // Remove .json extension
-    const nameWithoutExt = filename.replace(/\.json$/i, "");
-
-    // Known prefixes at the start that should be ignored (only DB in this case)
-    const knownPrefixes = ["DB", "Whitelabel", "S-Bahn", "sab", "SAB"];
-
-    // Try to match pattern: [KnownPrefix][-\s][Something]Theme-figma
-    // Example: "DB-RITheme-figma" -> extract "RI"
-    const regexWithMiddle = new RegExp(
-      `^(${knownPrefixes.join("|")})[-\\s]+(.+?)Theme-figma`,
-      "i",
+  const toggleFamily = (name: string, checked: boolean) =>
+    setSelected((prev) =>
+      checked ? [...prev, name] : prev.filter((n) => n !== name),
     );
 
-    // Try to match pattern: [Something]Theme-figma (without known prefix)
-    // Example: "RITheme-figma" -> extract "RI"
-    const regexDirect = /^(.+?)Theme-figma/i;
-
-    const matchWithMiddle = nameWithoutExt.match(regexWithMiddle);
-
-    let prefixOriginal = "";
-    if (matchWithMiddle && matchWithMiddle[2]) {
-      // Found pattern with known prefix in front
-      prefixOriginal = matchWithMiddle[2].trim();
-    } else {
-      // Try direct pattern without known prefix
-      const matchDirect = nameWithoutExt.match(regexDirect);
-      if (matchDirect && matchDirect[1]) {
-        prefixOriginal = matchDirect[1].trim();
-      }
-    }
-
-    // Remove special characters and convert to lowercase
-    const prefix = prefixOriginal.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
-    return prefix;
-  };
-
   const handleImport = () => {
-    if (!jsonInput) {
-      setFeedback(
-        "Please select the exported JSON file to import (utils folder, *-figma-custom-colors.json).",
-      );
-      return;
-    }
-
-    try {
-      const parsed = JSON.parse(jsonInput);
-
-      // Extract prefix from JSON variables (color family names)
-      const jsonPrefix = extractPrefixFromJson(parsed);
-
-      // Extract prefix from filename (theme prefix)
-      const filenamePrefix = extractPrefixFromFilename(fileName);
-
-      // Determine theme prefix and whether to show dialog
-      let themePrefix = "";
-      let showThemeBuilderHint = false;
-
-      if (filenamePrefix && jsonPrefix) {
-        // Both prefixes found - proceed directly without dialog
-        themePrefix = filenamePrefix;
-
-        // Proceed directly with import
-        setIsProcessing(true);
-        setFeedback("");
-
-        parent.postMessage(
-          {
-            pluginMessage: {
-              type: "import-json",
-              data: parsed,
-              deleteMissing,
-              fileName,
-              themePrefix: filenamePrefix,
-              variablePrefix: jsonPrefix,
-            },
-          },
-          "*",
-        );
-        return;
-      } else if (filenamePrefix) {
-        // Only theme prefix found - use it for both (Fall 2)
-        themePrefix = filenamePrefix;
-        showThemeBuilderHint = true; // Show hint about variable prefix
-      } else if (jsonPrefix) {
-        // Only variable prefix found - ask user to confirm as theme prefix (Fall 3)
-        themePrefix = jsonPrefix;
-        showThemeBuilderHint = false;
-      } else {
-        // No prefix found - user must enter manually (Fall 4)
-        themePrefix = "custom";
-        showThemeBuilderHint = true; // Show hint about theme setup
-      }
-
-      // Store detected prefixes for display
-      const prefixes: Array<{ value: string; source: string }> = [];
-      if (filenamePrefix) {
-        prefixes.push({
-          value: filenamePrefix,
-          source: "from filename (Theme)",
-        });
-      }
-      if (jsonPrefix && jsonPrefix !== filenamePrefix) {
-        prefixes.push({ value: jsonPrefix, source: "from color variables" });
-      }
-      setDetectedPrefixes(prefixes);
-      setShowThemeBuilderInfo(showThemeBuilderHint);
-
-      // Show prefix confirmation dialog
-      setPrefixInput(themePrefix);
-      setShowPrefixDialog(true);
-      setShowPrefixButtons(prefixes.length > 0);
-      setFeedback("");
-
-      // Check for existing collections with different prefix
-      parent.postMessage(
-        {
-          pluginMessage: {
-            type: "check-existing-prefix",
-            proposedPrefix: themePrefix,
-          },
-        },
-        "*",
-      );
-    } catch (e) {
-      setFeedback("The selected file does not appear to be a valid JSON.");
-      setIsLoading(false);
-    }
+    setFeedback(null);
+    setIsProcessing(true);
+    post({
+      type: "import",
+      data,
+      families: selected,
+      themePrefix: effectiveThemePrefix,
+      variablePrefix,
+      deleteMissing,
+    });
   };
 
-  const handleConfirmImport = () => {
-    try {
-      const parsed = JSON.parse(jsonInput);
-      setIsProcessing(true);
-      setShowPrefixDialog(false);
-      setShowPrefixWarning(false);
-      setFeedback("");
-
-      // Always use the prefix from the input field
-      const finalPrefix = prefixInput.trim() || "custom";
-
-      parent.postMessage(
-        {
-          pluginMessage: {
-            type: "import-json",
-            data: parsed,
-            deleteMissing,
-            fileName,
-            customPrefix: finalPrefix,
-          },
-        },
-        "*",
-      );
-    } catch (e) {
-      setFeedback("The selected file does not appear to be a valid JSON.");
-      setIsProcessing(false);
-      setShowPrefixDialog(false);
-      setShowPrefixWarning(false);
-    }
+  const resetFile = () => {
+    setData(null);
+    setSource("");
+    setFamilies([]);
+    setSelected([]);
+    setFeedback(null);
+    setDeleteMissing(false);
+    setInputKey((k) => k + 1);
   };
 
-  const handleCancelImport = () => {
-    setShowPrefixDialog(false);
-    setShowPrefixWarning(false);
-    setPrefixInput("");
-    setExistingPrefix("");
-    setDetectedPrefixes([]);
-    setShowPrefixButtons(true);
-  };
+  const result = feedback?.kind === "success" ? feedback.result : null;
 
-  const handleProceedWithWarning = () => {
-    setShowPrefixWarning(false);
-    // Continue with the import
-    handleConfirmImport();
-  };
+  const canImport =
+    !!data &&
+    selected.length > 0 &&
+    !isProcessing &&
+    effectiveThemePrefix.length > 0;
 
   return (
     <div className="w-full p-fix-md flex flex-col gap-fix-md overflow-visible">
@@ -296,22 +327,21 @@ function App() {
         </DBNotification>
       </div>
 
-      {/* Header area */}
       <header>
         <h1 className="text-2xl">DB Custom Color Importer</h1>
-        {!showPrefixDialog && !isProcessing && (
+        {!isProcessing && !result && (
           <p className="text-sm">
-            Select the JSON file with custom colors that you created and
-            exported in the{" "}
+            Select the ZIP download of the{" "}
             <a
-              href="https://design-system.deutschebahn.com/theme-builder/"
+              href={THEME_BUILDER_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="underline"
             >
               DB UX Theme Builder
             </a>{" "}
-            (utils folder, *-figma-custom-colors.json).
+            or the <code>theme.tokens.json</code> from it. Older exports (
+            <code>*-figma-custom-colors.json</code>) are still supported.
           </p>
         )}
       </header>
@@ -324,166 +354,136 @@ function App() {
             headline="Processing …"
             ariaLive="polite"
           >
-            Importing color variables. This may take a moment.
+            {data
+              ? "Importing color variables. This may take a moment."
+              : "Reading file …"}
           </DBNotification>
         </div>
-      ) : !showPrefixDialog ? (
-        <>
-          <DBStack gap="medium">
-            <DBInput
-              key={inputKey}
-              type="file"
-              accept=".json"
-              onChange={handleFileChange}
-              label="select file"
-              showLabel={false}
-            />
-
-            <DBCheckbox
-              checked={deleteMissing}
-              onChange={(e) => setDeleteMissing(e.target.checked)}
-              size="small"
-            >
-              Delete existing color variables
-            </DBCheckbox>
-            <DBButton
-              icon="upload"
-              variant="brand"
-              onClick={handleImport}
-              disabled={isLoading}
-            >
-              Import variables
-            </DBButton>
-          </DBStack>
-          {/* Feedback / Status */}
-          {feedback && (
-            <DBInfotext
-              semantic={
-                feedback.includes("Success") ? "successful" : "critical"
-              }
-            >
-              {feedback}
-            </DBInfotext>
-          )}
-        </>
-      ) : showPrefixWarning ? (
-        <DBStack gap="medium">
-          <DBInfotext semantic="informational">
-            Collections with prefix "{existingPrefix}" already exist in this
-            file. Your new colors with prefix "{prefixInput}" will be added to
-            the existing collections. This means both color families will be
-            available in the same collections.
-          </DBInfotext>
-
-          <DBInfotext semantic="informational">
-            If you want to use another prefix for your new colors, click "Change
-            Prefix" and change it.
-          </DBInfotext>
-
-          <div className="flex gap-fix-sm">
-            <DBButton variant="brand" onClick={handleProceedWithWarning}>
-              Proceed with Import
-            </DBButton>
-            <DBButton
-              variant="secondary"
-              onClick={() => {
-                setShowPrefixWarning(false);
-                setShowPrefixButtons(false);
-              }}
-            >
-              Change Prefix
-            </DBButton>
-            <DBButton variant="secondary" onClick={handleCancelImport}>
-              Cancel
-            </DBButton>
-          </div>
-        </DBStack>
+      ) : result ? (
+        <ResultView
+          result={result}
+          onImportAnother={resetFile}
+          onClose={() => post({ type: "close" })}
+        />
       ) : (
-        <DBStack gap="medium" className="px-fix-xs -mx-fix-xs">
-          <DBInfotext semantic="informational">
-            Please specify a prefix for your collections, variables, and modes.
-            This prefix will be used to organize your color variables into
-            groups. For example, "db-poi-db-services" will be organized as
-            "db-poi/db-services".
-          </DBInfotext>
-
-          {/* Show Theme Builder recommendation if prefixes are missing */}
-          {showThemeBuilderInfo && (
-            <DBInfotext semantic="warning">
-              <strong>Recommendation:</strong> For best results, create your
-              theme properly in the{" "}
-              <a
-                href="https://design-system.deutschebahn.com/theme-builder/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline"
-              >
-                DB UX Theme Builder
-              </a>
-              . For DB users, base your theme on the DB Theme and specify:
-              <ul className="list-disc ml-fix-md mt-fix-xs">
-                <li>A clear theme name (e.g., "RI", "MyProduct")</li>
-                <li>
-                  Optionally, a prefix for your color variables (e.g., "db",
-                  "custom")
-                </li>
-              </ul>
-              This ensures proper organization and naming consistency.
-            </DBInfotext>
-          )}
-
-          {/* Show detected prefixes as options if available */}
-          {detectedPrefixes.length > 0 && showPrefixButtons && (
-            <div className="flex flex-col gap-fix-xs">
-              <label className="text-sm font-semibold">
-                Detected prefixes - select one:
-              </label>
-              <div className="flex flex-col gap-fix-2xs">
-                {detectedPrefixes.map((prefix, index) => (
-                  <DBButton
-                    key={index}
-                    variant={
-                      prefixInput === prefix.value ? "brand" : "secondary"
-                    }
-                    onClick={() => setPrefixInput(prefix.value)}
-                    className="justify-start"
-                  >
-                    <span className="flex items-center gap-fix-xs">
-                      <span className="font-mono">{prefix.value}</span>
-                      <span className="text-xs opacity-70">
-                        ({prefix.source})
-                      </span>
-                    </span>
-                  </DBButton>
-                ))}
-              </div>
+        <DBStack gap="medium">
+          {feedback?.kind === "error" && (
+            <div aria-live="assertive">
+              <DBInfotext semantic="critical">{feedback.message}</DBInfotext>
             </div>
           )}
-
-          {/* Manual input field */}
           <DBInput
-            label={
-              detectedPrefixes.length > 0 && showPrefixButtons
-                ? "Or enter custom prefix"
-                : "Enter prefix"
-            }
-            value={prefixInput}
-            onChange={(e) => setPrefixInput(e.target.value)}
-            placeholder="Enter prefix (e.g., db-poi, RI)"
+            key={inputKey}
+            type="file"
+            onChange={handleFileChange}
+            label="Theme Builder file (.zip or .json)"
           />
 
-          <div className="flex gap-fix-sm">
-            <DBButton
-              variant="brand"
-              onClick={handleConfirmImport}
-              disabled={!prefixInput.trim()}
-            >
-              Confirm and Import
-            </DBButton>
-            <DBButton variant="secondary" onClick={handleCancelImport}>
-              Cancel
-            </DBButton>
-          </div>
+          {families.length > 0 && (
+            <>
+              {source && <p className="text-sm">Imported from: {source}</p>}
+
+              {prefixLocked ? (
+                <DBInfotext semantic="informational">
+                  Colors are added to the existing collections{" "}
+                  {foundation!.collections.join(", ")} (prefix "
+                  {foundation!.themePrefix}").
+                </DBInfotext>
+              ) : (
+                <>
+                  <DBInput
+                    label="Prefix"
+                    value={themePrefix}
+                    placeholder="e.g. ri, dibe, db"
+                    onInput={(e) =>
+                      setThemePrefix((e.target as HTMLInputElement).value)
+                    }
+                    message={
+                      effectiveThemePrefix
+                        ? `Creates ${effectiveThemePrefix}-Theme, ${effectiveThemePrefix}-Mode and ${effectiveThemePrefix}-Colors.`
+                        : "Used for the collections and the variable groups."
+                    }
+                    showMessage
+                  />
+                  {!effectiveThemePrefix && (
+                    <DBInfotext semantic="warning" size="small">
+                      No prefix found. Recommendation: give your theme a clear
+                      name in the{" "}
+                      <a
+                        href={THEME_BUILDER_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline"
+                      >
+                        DB UX Theme Builder
+                      </a>{" "}
+                      (e.g. "RI", "MyProduct") or enter a prefix.
+                    </DBInfotext>
+                  )}
+                </>
+              )}
+
+              <fieldset className="flex flex-col gap-fix-xs">
+                <legend className="text-sm font-bold mb-fix-xs">
+                  Custom colors
+                </legend>
+                {families.map((f) => {
+                  // Family names may differ in case between the file and the library.
+                  const exists = foundation?.families.some(
+                    (name) => name.toLowerCase() === f.name.toLowerCase(),
+                  );
+                  return (
+                    <DBCheckbox
+                      key={f.name}
+                      size="small"
+                      checked={selected.includes(f.name)}
+                      onChange={(e) => toggleFamily(f.name, e.target.checked)}
+                    >
+                      {f.name}
+                      {prefixLocked && (exists ? " (update)" : " (new)")}
+                    </DBCheckbox>
+                  );
+                })}
+              </fieldset>
+
+              {groupingExample && (
+                <p className="text-sm">
+                  Grouping: "{groupingExample}" is organized as "
+                  {variablePrefix}/
+                  {groupingExample.slice(variablePrefix.length + 1)}".
+                </p>
+              )}
+
+              <DBCheckbox
+                size="small"
+                checked={deleteMissing}
+                onChange={(e) => setDeleteMissing(e.target.checked)}
+              >
+                Delete existing color variables
+              </DBCheckbox>
+              {deleteMissing && foundation && (
+                <DBInfotext semantic="warning" size="small">
+                  {foundation.collections.join(", ")} are deleted and created
+                  again. All variables get new IDs, files using this library
+                  lose their color bindings.
+                </DBInfotext>
+              )}
+
+              <div className="flex gap-fix-sm">
+                <DBButton
+                  icon="upload"
+                  variant="brand"
+                  onClick={handleImport}
+                  disabled={!canImport}
+                >
+                  Import variables
+                </DBButton>
+                <DBButton variant="ghost" onClick={resetFile}>
+                  Reset
+                </DBButton>
+              </div>
+            </>
+          )}
         </DBStack>
       )}
     </div>

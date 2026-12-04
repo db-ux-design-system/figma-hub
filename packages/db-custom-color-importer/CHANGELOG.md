@@ -2,7 +2,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Theme Builder download**: imports `theme.tokens.json` and the complete ZIP
+  download. Semantic mappings and transparent colors (`color-mix(...)`) are read
+  from the file. Older `*-figma-custom-colors.json` exports are still supported.
+- **Family selection**: choose which custom colors to import. The DB default
+  colors contained in `theme.tokens.json` cannot be imported. Families are
+  marked "(update)" or "(new)" for existing foundations.
+- **Import summary**: created, updated and migrated variables, plus warnings
+  (e.g. missing Core Foundation library).
+
 ### Fixed
+
+- **Incorrect color alias**: `origin/pressed` referenced the Foundation key of
+  `origin/default`. Now: `803d651…3b5149`. Existing files are corrected on the
+  next import, as the db-adaptive mode is now always synchronized.
+- **Prefix dialog**: the confirmed prefix was not sent to the import (fallback to
+  `custom`).
+- **Unchanged imports**: values are only written when they differ, so a repeated
+  import reports 0 changes.
 
 - **Incorrect color alias**: `on-bg/vibrant/pressed` referenced the wrong
   Foundation key.
@@ -19,6 +38,10 @@
     plugin writes the exact value.
 
 ### Changed
+
+- **Fallback mapping** for exports without semantic tokens:
+  `on-bg/basic/emphasis-50/default` now uses light `9` / dark `5`, like the
+  current Theme Builder (before: `12` / `3`).
 
 - **Variable grouping** (breaking): the theme prefix is now split off as its own
   group instead of being kept flat.

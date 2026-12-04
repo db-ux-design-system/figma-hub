@@ -4,38 +4,126 @@ import {
   COLORS_COLLECTION_NAME,
   MODE_NAMES,
 } from "../config";
+import { FoundationInfo } from "../types";
 import { log } from "./logger";
 
+const SUFFIXES = [
+  BASE_COLLECTION_NAME,
+  DISPLAY_MODE_COLLECTION_NAME,
+  COLORS_COLLECTION_NAME,
+].map((name) => `-${name}`);
+
 /**
- * Helper function to ensure family name has the correct prefix
+ * Finds the custom foundation of this file. Like the import, it uses the first
+ * existing <prefix>-Theme / -Mode / -Colors collections.
  */
-function ensurePrefixedFamily(family: string, prefix: string): string {
-  return family.toLowerCase().startsWith(prefix.toLowerCase() + "-")
-    ? family
-    : `${prefix}-${family}`;
+export async function findFoundation(): Promise<FoundationInfo | undefined> {
+  const localCollections =
+    await figma.variables.getLocalVariableCollectionsAsync();
+  const collections = localCollections.filter((c) =>
+    SUFFIXES.some((suffix) => c.name.endsWith(suffix)),
+  );
+  if (collections.length === 0) return undefined;
+
+  const colorCol = collections.find((c) =>
+    c.name.endsWith(`-${COLORS_COLLECTION_NAME}`),
+  );
+  let themePrefix: string | undefined;
+  if (colorCol) {
+    // The prefix of the adaptive variables is the reliable source,
+    // collection names may have been renamed by hand.
+    for (const id of colorCol.variableIds) {
+      const v = await figma.variables.getVariableByIdAsync(id);
+      const match = v?.name.match(/^(.+)-adaptive\//);
+      if (match) {
+        themePrefix = match[1];
+        break;
+      }
+    }
+  }
+  if (!themePrefix) {
+    const name = (colorCol ?? collections[0]).name;
+    themePrefix = name.slice(0, name.lastIndexOf("-"));
+  }
+
+  return {
+    themePrefix,
+    collections: collections.map((c) => c.name),
+    families: colorCol
+      ? colorCol.modes
+          .map((m) => m.name)
+          .filter((name) => name !== MODE_NAMES.DB_ADAPTIVE)
+      : [],
+  };
+}
+
+/** Naming of a family as it is used in the file. */
+export interface FamilyNames {
+  /** Mode name in the Colors collection. */
+  mode: string;
+  /** Group in the Mode collection, e.g. "nemo/seatType-ruhe". */
+  display: string;
+  /** Group in the Theme collection, e.g. "nemo-colors/nemo/seatType-ruhe". */
+  base: string;
+}
+
+const PROBE_SEMANTIC = "bg/basic/level-1/default";
+
+async function aliasTarget(value: unknown) {
+  if (
+    value &&
+    typeof value === "object" &&
+    (value as VariableAlias).type === "VARIABLE_ALIAS"
+  ) {
+    return figma.variables.getVariableByIdAsync((value as VariableAlias).id);
+  }
+  return null;
 }
 
 /**
- * Helper function to create variable groups from a path
- * Keeps original family names but creates nested groups
- * The selectedPrefix is only used for collection names, not variable names
+ * Reads the naming of the families that already exist in the Colors collection,
+ * keyed by the lower-case family name. The names are taken from the alias chain
+ * (Colors -> Mode -> Theme), so families imported with another theme prefix or
+ * another spelling (e.g. "nemo-seatType-ruhe" vs. "nemo-seattype-ruhe") are
+ * updated in place instead of being duplicated.
  */
-function createVariableGroupPath(
-  family: string,
-  selectedPrefix: string,
-): string {
-  // If the family name starts with the theme prefix (e.g. "dibe-"),
-  // split it off as the first group and keep the rest as-is.
-  // Example: prefix="dibe", family="dibe-br-color-01" -> "dibe/br-color-01"
-  // Example: prefix="dibe", family="dibe-behandlung-bg" -> "dibe/behandlung-bg"
-  const prefixWithDash = selectedPrefix.toLowerCase() + "-";
-  if (family.toLowerCase().startsWith(prefixWithDash)) {
-    const rest = family.slice(prefixWithDash.length);
-    return `${selectedPrefix}/${rest}`;
+export async function resolveExistingFamilies(): Promise<
+  Map<string, FamilyNames>
+> {
+  const result = new Map<string, FamilyNames>();
+  const collections = await figma.variables.getLocalVariableCollectionsAsync();
+  const colorCol = collections.find((c) =>
+    c.name.endsWith(`-${COLORS_COLLECTION_NAME}`),
+  );
+  if (!colorCol) return result;
+
+  let probe: Variable | null = null;
+  for (const id of colorCol.variableIds) {
+    const v = await figma.variables.getVariableByIdAsync(id);
+    if (v?.name.endsWith(`-adaptive/${PROBE_SEMANTIC}`)) {
+      probe = v;
+      break;
+    }
   }
 
-  // If no prefix match, return as-is
-  return family;
+  for (const mode of colorCol.modes) {
+    if (mode.name === MODE_NAMES.DB_ADAPTIVE) continue;
+    const names: FamilyNames = {
+      mode: mode.name,
+      display: mode.name,
+      base: "",
+    };
+    const display = probe
+      ? await aliasTarget(probe.valuesByMode[mode.modeId])
+      : null;
+    if (display?.name.endsWith(`/${PROBE_SEMANTIC}`)) {
+      names.display = display.name.slice(0, -PROBE_SEMANTIC.length - 1);
+      const base = await aliasTarget(Object.values(display.valuesByMode)[0]);
+      if (base) names.base = base.name.slice(0, base.name.lastIndexOf("/"));
+    }
+    result.set(mode.name.toLowerCase(), names);
+  }
+  return result;
 }
 
 export async function getOrCreateCollections(prefix: string) {
@@ -209,7 +297,10 @@ export function setupColorModes(
         log.info(`Added color family mode: ${modeName}`, "setupColorModes");
       } catch (e) {
         log.error(`Failed to add mode ${modeName}: ${e}`, e, "setupColorModes");
-        throw e;
+        throw new Error(
+          `Could not add mode "${modeName}" to "${colorCol.name}" (${(e as Error).message}). ` +
+            "Your Figma plan may limit the number of modes per collection.",
+        );
       }
     } else {
       colorFamilyModeIds[family] = mode.modeId;
