@@ -1,9 +1,93 @@
-import { Mapping } from "./types";
+import { Mapping, VariableScope } from "./types";
 
 export const BASE_COLLECTION_NAME = "Theme";
 export const DISPLAY_MODE_COLLECTION_NAME = "Mode";
 export const COLORS_COLLECTION_NAME = "Colors";
 
+/**
+ * Mode names
+ */
+export const MODE_NAMES = {
+  BASE: "Value",
+  LIGHT: "Light Mode",
+  DARK: "Dark Mode",
+  DB_ADAPTIVE: "db-adaptive",
+} as const;
+
+/**
+ * Notification messages
+ */
+export const MESSAGES = {
+  SUCCESS_CREATED: "All collections newly created",
+  SUCCESS_SYNCED: "Variables synchronized",
+  ERROR_PREFIX: "Error: ",
+  WARNING_KEY_NOT_FOUND: (key: string, name: string) =>
+    `Key ${key} for ${name} not found.`,
+} as const;
+
+/**
+ * Scopes for different variable types
+ */
+export const SCOPES = {
+  BACKGROUND: ["FRAME_FILL", "SHAPE_FILL"] as VariableScope[],
+  FOREGROUND: [
+    "SHAPE_FILL",
+    "TEXT_FILL",
+    "STROKE_COLOR",
+    "EFFECT_COLOR",
+  ] as VariableScope[],
+  NONE: [] as VariableScope[],
+} as const;
+
+/**
+ * Get scopes based on variable name pattern
+ */
+export function getScopesForMapping(name: string): VariableScope[] {
+  if (name.startsWith("bg/") || name.startsWith("origin/")) {
+    return SCOPES.BACKGROUND;
+  }
+  if (name.startsWith("on-bg/") || name.startsWith("on-origin/")) {
+    return SCOPES.FOREGROUND;
+  }
+  return SCOPES.NONE;
+}
+
+/**
+ * Color families of the DB Theme (@db-ux/db-theme 7.3.1). They are part of every
+ * Theme Builder download, are provided by the DB UX Core Foundation library and
+ * therefore cannot be imported as custom colors.
+ * Keep this list in sync when the DB Theme gets new color families.
+ */
+export const DB_DEFAULT_FAMILIES = [
+  "brand",
+  "lilac",
+  "neutral",
+  "yellow",
+  "orange",
+  "red",
+  "burgundy",
+  "pink",
+  "violet",
+  "blue",
+  "cyan",
+  "turquoise",
+  "green",
+  "informational",
+  "successful",
+  "warning",
+  "critical",
+];
+
+export function isDbDefaultFamily(name: string) {
+  return DB_DEFAULT_FAMILIES.includes(name.toLowerCase());
+}
+
+/**
+ * Semantic tokens and their DB UX Core Foundation library keys
+ * (collection "Color", variables "db-adaptive/<name>").
+ * The light/dark steps are only used for exports without semantic tokens
+ * (legacy *-figma-custom-colors.json). theme.tokens.json brings its own mapping.
+ */
 export const MAPPINGS: Mapping[] = [
   {
     name: "bg/basic/level-1/default",
@@ -247,8 +331,8 @@ export const MAPPINGS: Mapping[] = [
   },
   {
     name: "on-bg/basic/emphasis-50/default",
-    light: 12,
-    dark: 3,
+    light: 9,
+    dark: 5,
     key: "bb22fcc29f4e0e01a03649f1dc2bb37e58a0dd38",
   },
   {
@@ -267,7 +351,7 @@ export const MAPPINGS: Mapping[] = [
     name: "on-bg/vibrant/pressed",
     light: 2,
     dark: 2,
-    key: "85aadee42dbe009398fedff3a410585436f2408c",
+    key: "581ec0021542a86e2eee443b1e457698ce8616f6",
   },
   {
     name: "on-bg/inverted/default",
@@ -303,7 +387,7 @@ export const MAPPINGS: Mapping[] = [
     name: "origin/pressed",
     light: "origin-light-pressed",
     dark: "origin-dark-pressed",
-    key: "1ae8186772215deaa543ef9d940ffad8677a126e",
+    key: "803d6515d840cab89643e6ad9179e1549b3b5149",
   },
   {
     name: "on-origin/default",

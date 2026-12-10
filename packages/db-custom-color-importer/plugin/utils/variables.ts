@@ -1,258 +1,486 @@
-import { ColorData, ImportMessage } from "../types";
-import { MAPPINGS } from "../config";
-import { hexToRgba, areColorsEqual } from "./color";
+import {
+  AnalyzeResult,
+  ImportMessage,
+  ImportResult,
+  ParsedFamily,
+  Rgba,
+} from "../types";
+import { MAPPINGS, getScopesForMapping, MESSAGES } from "../config";
+import { areColorsEqual, isAliasTo } from "./color";
 import { deleteCollections } from "./cleanup";
 import {
+  FamilyNames,
+  findFoundation,
   getOrCreateCollections,
+  resolveExistingFamilies,
   setupDisplayModes,
   setupColorModes,
 } from "./collections";
+import {
+  adaptiveVariableName,
+  baseVariableName,
+  createVariableGroupPath,
+  displayVariableName,
+} from "./naming";
+import { parseTheme } from "./parse";
+import { log } from "./logger";
 
-export async function getExistingVariablesMap() {
-  const existingVars = await figma.variables.getLocalVariablesAsync();
-  const varMap = new Map<string, Variable>();
-  existingVars.forEach((v) => varMap.set(v.name, v));
-  return varMap;
+const LIBRARY_KEYS = new Map(MAPPINGS.map((m) => [m.name, m.key]));
+
+interface Counter {
+  created: number;
+  updated: number;
+}
+
+interface Prefixes {
+  themePrefix: string;
+  variablePrefix: string;
+}
+
+type NamesOf = (family: ParsedFamily) => FamilyNames;
+
+/** Existing families keep their naming, new families get the grouped default naming. */
+export function createNamesOf(
+  existing: Map<string, FamilyNames>,
+  { themePrefix, variablePrefix }: Prefixes,
+): NamesOf {
+  return (family) => {
+    const groupPath = createVariableGroupPath(family.name, variablePrefix);
+    const defaults: FamilyNames = {
+      mode: family.name,
+      display: groupPath,
+      base: baseVariableName(themePrefix, groupPath, "").slice(0, -1),
+    };
+    const found = existing.get(family.name.toLowerCase());
+    return found
+      ? {
+          mode: found.mode,
+          display: found.display || defaults.display,
+          base: found.base || defaults.base,
+        }
+      : defaults;
+  };
+}
+
+function alias(id: string): VariableAlias {
+  return { type: "VARIABLE_ALIAS", id };
+}
+
+/** Sets a value only if it differs. Returns true if it changed. */
+function setValue(
+  variable: Variable,
+  modeId: string,
+  value: Rgba | VariableAlias,
+) {
+  const current = variable.valuesByMode[modeId];
+  const unchanged =
+    "type" in value
+      ? isAliasTo(current, value.id)
+      : areColorsEqual(current, value);
+  if (unchanged) return false;
+  variable.setValueForMode(modeId, value);
+  return true;
+}
+
+function setScopes(variable: Variable, scopes: VariableScope[]) {
+  const current = variable.scopes;
+  if (
+    current.length !== scopes.length ||
+    scopes.some((s) => !current.includes(s))
+  ) {
+    variable.scopes = scopes;
+  }
+}
+
+async function variablesByName(collection: VariableCollection) {
+  const map = new Map<string, Variable>();
+  for (const v of await figma.variables.getLocalVariablesAsync("COLOR")) {
+    if (v.variableCollectionId === collection.id) map.set(v.name, v);
+  }
+  return map;
+}
+
+function getOrCreateVariable(
+  map: Map<string, Variable>,
+  name: string,
+  collection: VariableCollection,
+  counter: Counter,
+) {
+  const existing = map.get(name);
+  if (existing) return { variable: existing, isNew: false };
+  const variable = figma.variables.createVariable(name, collection, "COLOR");
+  map.set(name, variable);
+  counter.created++;
+  return { variable, isNew: true };
 }
 
 export async function createBaseVariables(
-  data: ColorData,
-  colorFamilies: string[],
+  families: ParsedFamily[],
   baseCol: VariableCollection,
   baseModeId: string,
-  varMap: Map<string, Variable>,
-  prefix: string,
+  namesOf: NamesOf,
+  counter: Counter,
 ) {
+  log.subsection("Creating Base Variables");
+  const varMap = await variablesByName(baseCol);
   const baseMap: Record<string, string> = {};
 
-  for (const family of colorFamilies) {
-    const tokens = data.colors[family];
-    for (const tokenKey in tokens) {
-      const token = tokens[tokenKey];
-      if (token && token.$value) {
-        const varPath = `${prefix}-colors/${prefix}-${family}/${tokenKey}`;
-        let v = varMap.get(varPath);
-        const newVal = hexToRgba(token.$value);
-
-        if (v) {
-          if (!areColorsEqual(v.valuesByMode[baseModeId], newVal))
-            v.setValueForMode(baseModeId, newVal);
-        } else {
-          v = figma.variables.createVariable(varPath, baseCol, "COLOR");
-          v.setValueForMode(baseModeId, newVal);
-        }
-        v.scopes = [];
-        v.hiddenFromPublishing = true;
-        baseMap[varPath] = v.id;
-      }
+  for (const family of families) {
+    const { base } = namesOf(family);
+    for (const [key, color] of Object.entries(family.base)) {
+      const varPath = `${base}/${key}`;
+      const { variable, isNew } = getOrCreateVariable(
+        varMap,
+        varPath,
+        baseCol,
+        counter,
+      );
+      if (setValue(variable, baseModeId, color) && !isNew) counter.updated++;
+      setScopes(variable, []);
+      variable.hiddenFromPublishing = true;
+      baseMap[varPath] = variable.id;
     }
   }
 
+  log.success(
+    `Processed ${Object.keys(baseMap).length} base variables`,
+    "createBaseVariables",
+  );
   return baseMap;
 }
 
 export async function createDisplayModeVariables(
-  colorFamilies: string[],
+  families: ParsedFamily[],
   displayCol: VariableCollection,
   lightModeId: string,
   darkModeId: string,
   baseMap: Record<string, string>,
-  varMap: Map<string, Variable>,
-  prefix: string,
+  namesOf: NamesOf,
+  counter: Counter,
 ) {
+  log.subsection("Creating Display Mode Variables");
+  const varMap = await variablesByName(displayCol);
   const displayVarMap: Record<string, string> = {};
 
-  for (const family of colorFamilies) {
-    for (const m of MAPPINGS) {
-      const varPath = `${prefix}-${family}/${m.name}`;
-      const lId = baseMap[`${prefix}-colors/${prefix}-${family}/${m.light}`];
-      const dId = baseMap[`${prefix}-colors/${prefix}-${family}/${m.dark}`];
+  for (const family of families) {
+    const names = namesOf(family);
+    for (const [semantic, ref] of Object.entries(family.semantics)) {
+      const lId = baseMap[`${names.base}/${ref.light}`];
+      const dId = baseMap[`${names.base}/${ref.dark}`];
+      if (!lId || !dId) continue;
 
-      if (!lId && !dId) continue;
-
-      let v = varMap.get(varPath);
-      if (!v) {
-        v = figma.variables.createVariable(varPath, displayCol, "COLOR");
-      }
-      if (lId)
-        v.setValueForMode(lightModeId, { type: "VARIABLE_ALIAS", id: lId });
-      if (dId)
-        v.setValueForMode(darkModeId, { type: "VARIABLE_ALIAS", id: dId });
-
-      v.scopes = [];
-      v.hiddenFromPublishing = true;
-      displayVarMap[varPath] = v.id;
+      const varPath = displayVariableName(names.display, semantic);
+      const { variable, isNew } = getOrCreateVariable(
+        varMap,
+        varPath,
+        displayCol,
+        counter,
+      );
+      let changed = setValue(variable, lightModeId, alias(lId));
+      changed = setValue(variable, darkModeId, alias(dId)) || changed;
+      if (changed && !isNew) counter.updated++;
+      setScopes(variable, getScopesForMapping(semantic));
+      variable.hiddenFromPublishing = true;
+      displayVarMap[varPath] = variable.id;
     }
   }
 
+  log.success(
+    `Processed ${Object.keys(displayVarMap).length} display mode variables`,
+    "createDisplayModeVariables",
+  );
   return displayVarMap;
 }
 
 export async function createAdaptiveColorVariables(
-  colorFamilies: string[],
+  families: ParsedFamily[],
   colorCol: VariableCollection,
   dbAdaptiveModeId: string,
   colorFamilyModeIds: Record<string, string>,
   displayVarMap: Record<string, string>,
-  varMap: Map<string, Variable>,
-  prefix: string,
+  themePrefix: string,
+  namesOf: NamesOf,
+  counter: Counter,
+  warnings: string[],
 ) {
-  for (const m of MAPPINGS) {
-    const colorVarPath = `${prefix}-adaptive/${m.name}`;
-    let v = varMap.get(colorVarPath);
+  log.subsection("Creating Adaptive Color Variables");
+  const varMap = await variablesByName(colorCol);
 
-    if (!v) {
-      v = figma.variables.createVariable(colorVarPath, colorCol, "COLOR");
-    }
+  const semantics = new Set(MAPPINGS.map((m) => m.name));
+  families.forEach((f) =>
+    Object.keys(f.semantics).forEach((s) => semantics.add(s)),
+  );
 
-    v.hiddenFromPublishing = false;
+  await Promise.all(
+    Array.from(semantics).map(async (semantic) => {
+      const sources = families
+        .map((family) => ({
+          family,
+          id: displayVarMap[
+            displayVariableName(namesOf(family).display, semantic)
+          ],
+        }))
+        .filter((s) => s.id);
 
-    // Set scopes based on variable name
-    if (m.name.startsWith("bg/") || m.name.startsWith("origin/")) {
-      v.scopes = ["FRAME_FILL", "SHAPE_FILL"];
-    } else if (m.name.startsWith("on-bg/") || m.name.startsWith("on-origin/")) {
-      v.scopes = ["SHAPE_FILL", "TEXT_FILL", "STROKE_COLOR", "EFFECT_COLOR"];
-    }
-
-    if (m.key) {
-      try {
-        const ext = await figma.variables.importVariableByKeyAsync(m.key);
-        v.setValueForMode(dbAdaptiveModeId, {
-          type: "VARIABLE_ALIAS",
-          id: ext.id,
-        });
-      } catch (e) {
-        console.warn(`Key ${m.key} für ${m.name} nicht gefunden.`);
+      // Reuse an existing adaptive variable, even if it uses another prefix.
+      const adaptivePattern = `-adaptive/${semantic}`;
+      let variable = Array.from(varMap.entries()).find(([name]) =>
+        name.endsWith(adaptivePattern),
+      )?.[1];
+      const isNew = !variable;
+      if (!variable) {
+        // Only create semantic tokens that are backed by an imported family.
+        if (sources.length === 0) return;
+        variable = getOrCreateVariable(
+          varMap,
+          adaptiveVariableName(themePrefix, semantic),
+          colorCol,
+          counter,
+        ).variable;
       }
-    }
 
-    for (const family of colorFamilies) {
-      const sourceId = displayVarMap[`${prefix}-${family}/${m.name}`];
-      if (sourceId) {
-        v.setValueForMode(colorFamilyModeIds[family], {
-          type: "VARIABLE_ALIAS",
-          id: sourceId,
-        });
+      variable.hiddenFromPublishing = false;
+      setScopes(variable, getScopesForMapping(semantic));
+      let changed = false;
+
+      const key = LIBRARY_KEYS.get(semantic);
+      if (key) {
+        try {
+          const ext = await figma.variables.importVariableByKeyAsync(key);
+          changed = setValue(variable, dbAdaptiveModeId, alias(ext.id));
+        } catch (_e) {
+          log.warn(
+            MESSAGES.WARNING_KEY_NOT_FOUND(key, semantic),
+            "createAdaptiveColorVariables",
+          );
+          warnings.push(
+            `DB UX Core Foundation variable for "${semantic}" not found. Is the library enabled in this file?`,
+          );
+        }
+      } else {
+        warnings.push(
+          `No DB UX Core Foundation variable known for "${semantic}".`,
+        );
       }
-    }
-  }
+
+      for (const { family, id } of sources) {
+        changed =
+          setValue(
+            variable,
+            colorFamilyModeIds[namesOf(family).mode],
+            alias(id),
+          ) || changed;
+      }
+      if (changed && !isNew) counter.updated++;
+    }),
+  );
+
+  log.success(
+    `Processed ${semantics.size} adaptive color variables`,
+    "createAdaptiveColorVariables",
+  );
 }
 
-export async function handleImportJson(msg: ImportMessage) {
-  try {
-    const data = msg.data;
-    const colorFamilies = Object.keys(data.colors);
-    const deleteMissing = msg.deleteMissing;
-    const fileName = msg.fileName || "";
+/**
+ * Migrates variables created by earlier plugin versions from the flat group
+ * naming (e.g. "dibe-colors/dibe-br-color-01/0" and
+ * "dibe-br-color-01/<mapping>") to the new grouped naming
+ * ("dibe-colors/dibe/br-color-01/0" and "dibe/br-color-01/<mapping>").
+ *
+ * Renaming a variable in Figma preserves its ID and all existing bindings,
+ * so this migration does not break references in existing designs and avoids
+ * creating duplicate variables on re-import.
+ *
+ * Safe & idempotent: only renames when the old name exists and the new name
+ * does not yet exist (collision guard). Affects the Theme (base) and Mode
+ * (display) collections; adaptive variables use no family grouping and are
+ * left untouched.
+ */
+export async function migrateLegacyVariableNames(
+  families: ParsedFamily[],
+  { themePrefix, variablePrefix }: Prefixes,
+): Promise<number> {
+  const renameMap = new Map<string, string>();
 
-    // Extract prefix from filename
-    // Examples:
-    // "DB Theme-figma.json" -> "db"
-    // "DB-Theme-figma.json" -> "db"
-    // "Whitelabel Theme-figma.json" -> "whitelabel"
-    // "S-Bahn Theme-figma.json" -> "sbahn"
-    // "DB-DiBeTheme-figma.json" -> "dibe"
-    // "DB DiBeTheme-figma.json" -> "dibe"
-    // "Whitelabel NemoTheme-figma.json" -> "nemo"
-    let prefix = "custom";
-    let prefixOriginal = "custom"; // Keep original casing for collection names
-    if (fileName) {
-      // Remove .json extension
-      const nameWithoutExt = fileName.replace(/\.json$/i, "");
+  for (const family of families) {
+    const newGroup = createVariableGroupPath(family.name, variablePrefix);
+    // Earlier versions used the flat family name as the group segment.
+    const oldGroup = family.name;
+    if (oldGroup === newGroup) continue;
 
-      // Known prefixes at the start
-      const knownPrefixes = ["DB", "Whitelabel", "S-Bahn", "sab"];
-
-      // Try to match pattern: [KnownPrefix][-\s][Something]Theme-figma
-      // or: [KnownPrefix][-\s]Theme-figma
-      const regexWithMiddle = new RegExp(
-        `^(${knownPrefixes.join("|")})[-\\s]+(.+?)Theme-figma`,
-        "i",
+    for (const key of Object.keys(family.base)) {
+      renameMap.set(
+        baseVariableName(themePrefix, oldGroup, key),
+        baseVariableName(themePrefix, newGroup, key),
       );
-      const regexDirect = new RegExp(
-        `^(${knownPrefixes.join("|")})[-\\s]+Theme-figma`,
-        "i",
+    }
+    for (const semantic of Object.keys(family.semantics)) {
+      renameMap.set(
+        displayVariableName(oldGroup, semantic),
+        displayVariableName(newGroup, semantic),
       );
-
-      const matchWithMiddle = nameWithoutExt.match(regexWithMiddle);
-      const matchDirect = nameWithoutExt.match(regexDirect);
-
-      if (matchWithMiddle && matchWithMiddle[2]) {
-        // There's something between the known prefix and "Theme"
-        // Use that middle part
-        prefixOriginal = matchWithMiddle[2].trim();
-      } else if (matchDirect && matchDirect[1]) {
-        // Direct match: use the known prefix itself
-        prefixOriginal = matchDirect[1];
-      }
-
-      // Remove special characters for variable names (keep original for collections)
-      prefix = prefixOriginal.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
-
-      // Fallback to "custom" if empty
-      if (!prefix) {
-        prefix = "custom";
-        prefixOriginal = "custom";
-      }
     }
-
-    if (deleteMissing) {
-      await deleteCollections();
-    }
-
-    const { baseCol, displayCol, colorCol } =
-      await getOrCreateCollections(prefixOriginal);
-    const baseModeId = baseCol.modes[0].modeId;
-    const { lightModeId, darkModeId } = setupDisplayModes(displayCol, baseCol);
-    const { dbAdaptiveModeId, colorFamilyModeIds } = setupColorModes(
-      colorCol,
-      colorFamilies,
-      prefix,
-    );
-
-    const varMap = await getExistingVariablesMap();
-
-    const baseMap = await createBaseVariables(
-      data,
-      colorFamilies,
-      baseCol,
-      baseModeId,
-      varMap,
-      prefix,
-    );
-    const displayVarMap = await createDisplayModeVariables(
-      colorFamilies,
-      displayCol,
-      lightModeId,
-      darkModeId,
-      baseMap,
-      varMap,
-      prefix,
-    );
-    await createAdaptiveColorVariables(
-      colorFamilies,
-      colorCol,
-      dbAdaptiveModeId,
-      colorFamilyModeIds,
-      displayVarMap,
-      varMap,
-      prefix,
-    );
-
-    figma.notify(
-      deleteMissing
-        ? "All collections newly created"
-        : "Variables synchronized",
-    );
-
-    figma.ui.postMessage(
-      deleteMissing
-        ? { feedback: "Success: All collections newly created" }
-        : { feedback: "Success: Variables synchronized" },
-    );
-  } catch (e) {
-    console.error(e);
-    figma.notify("Error: " + (e as Error).message);
-    figma.ui.postMessage({ feedback: "Error: " + e });
   }
+
+  if (renameMap.size === 0) return 0;
+
+  const allVars = await figma.variables.getLocalVariablesAsync();
+  const byName = new Map<string, Variable>();
+  for (const v of allVars) byName.set(v.name, v);
+
+  let migrated = 0;
+  for (const [oldName, newName] of renameMap) {
+    const oldVar = byName.get(oldName);
+    if (!oldVar) continue;
+    // Collision guard: don't rename onto an already existing new-scheme name.
+    if (byName.has(newName)) continue;
+    oldVar.name = newName;
+    byName.delete(oldName);
+    byName.set(newName, oldVar);
+    migrated++;
+  }
+
+  if (migrated > 0) {
+    log.info(
+      `Migrated ${migrated} legacy variables to the new naming`,
+      "migrateLegacyVariableNames",
+    );
+  }
+  return migrated;
+}
+
+/**
+ * Only custom colors can be imported. The DB default color families
+ * (brand, neutral, blue, …, informational, …) of theme.tokens.json have no own
+ * semantic tokens and are provided by the DB UX Core Foundation library.
+ */
+function parseCustomFamilies(data: unknown) {
+  const theme = parseTheme(data);
+  const families = theme.families.filter((f) => f.isCustom);
+  if (families.length === 0) {
+    throw new Error(
+      "No custom colors found in the selected file. Please add custom colors in the Theme Builder first.",
+    );
+  }
+  return { format: theme.format, families };
+}
+
+export async function handleAnalyze(data: unknown): Promise<AnalyzeResult> {
+  const theme = parseCustomFamilies(data);
+  return {
+    format: theme.format,
+    families: theme.families.map((f) => ({
+      name: f.name,
+      isCustom: f.isCustom,
+    })),
+    foundation: await findFoundation(),
+  };
+}
+
+export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
+  log.section("Starting Import");
+
+  const theme = parseCustomFamilies(msg.data);
+  const families = theme.families.filter((f) => msg.families.includes(f.name));
+  if (families.length === 0) {
+    throw new Error("Please select at least one color family.");
+  }
+
+  const foundation = msg.deleteMissing ? undefined : await findFoundation();
+  // Existing collections are reused, so their prefix wins.
+  const themePrefix =
+    foundation?.themePrefix || msg.themePrefix.trim() || "custom";
+  const prefixes: Prefixes = {
+    themePrefix,
+    variablePrefix: msg.variablePrefix.trim() || themePrefix,
+  };
+  const previousFamilies = (foundation?.families ?? []).map((n) =>
+    n.toLowerCase(),
+  );
+
+  log.info(`Format: ${theme.format}`, "handleImport");
+  log.info(
+    `Color families: ${families.map((f) => f.name).join(", ")}`,
+    "handleImport",
+  );
+  log.info(`Theme prefix: ${prefixes.themePrefix}`, "handleImport");
+  log.info(`Variable prefix: ${prefixes.variablePrefix}`, "handleImport");
+  log.info(`Delete existing: ${msg.deleteMissing}`, "handleImport");
+
+  if (msg.deleteMissing) {
+    await deleteCollections();
+  }
+
+  // Rename variables created by earlier plugin versions to the new grouped
+  // naming first, so they are reused (values updated) instead of duplicated.
+  const migrated = msg.deleteMissing
+    ? 0
+    : await migrateLegacyVariableNames(families, prefixes);
+
+  const namesOf = createNamesOf(
+    msg.deleteMissing ? new Map() : await resolveExistingFamilies(),
+    prefixes,
+  );
+
+  const { baseCol, displayCol, colorCol } =
+    await getOrCreateCollections(themePrefix);
+  const baseModeId = baseCol.modes[0].modeId;
+  const { lightModeId, darkModeId } = setupDisplayModes(displayCol, baseCol);
+  const { dbAdaptiveModeId, colorFamilyModeIds } = setupColorModes(
+    colorCol,
+    families.map((f) => namesOf(f).mode),
+    prefixes.variablePrefix,
+  );
+
+  const counter: Counter = { created: 0, updated: 0 };
+  const warnings = families.flatMap((f) => f.warnings);
+
+  const baseMap = await createBaseVariables(
+    families,
+    baseCol,
+    baseModeId,
+    namesOf,
+    counter,
+  );
+  const displayVarMap = await createDisplayModeVariables(
+    families,
+    displayCol,
+    lightModeId,
+    darkModeId,
+    baseMap,
+    namesOf,
+    counter,
+  );
+  await createAdaptiveColorVariables(
+    families,
+    colorCol,
+    dbAdaptiveModeId,
+    colorFamilyModeIds,
+    displayVarMap,
+    themePrefix,
+    namesOf,
+    counter,
+    warnings,
+  );
+
+  log.section("Import Complete");
+  log.success(
+    `${counter.created} created, ${counter.updated} updated, ${migrated} migrated`,
+    "handleImport",
+  );
+
+  const names = families.map((f) => f.name);
+  return {
+    created: counter.created,
+    updated: counter.updated,
+    migrated,
+    addedFamilies: names.filter(
+      (n) => !previousFamilies.includes(n.toLowerCase()),
+    ),
+    updatedFamilies: names.filter((n) =>
+      previousFamilies.includes(n.toLowerCase()),
+    ),
+    collections: [baseCol.name, displayCol.name, colorCol.name],
+    warnings: Array.from(new Set(warnings)),
+  };
 }
