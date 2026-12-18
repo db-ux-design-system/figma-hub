@@ -1,12 +1,13 @@
 import {
   AnalyzeResult,
+  ComposedColor,
   ImportMessage,
   ImportResult,
   ParsedFamily,
   Rgba,
 } from "../types";
 import { MAPPINGS, getScopesForMapping, MESSAGES } from "../config";
-import { areColorsEqual, isAliasTo } from "./color";
+import { areColorsEqual, isAliasTo, isComposedAliasTo } from "./color";
 import { deleteCollections } from "./cleanup";
 import {
   FamilyNames,
@@ -66,19 +67,35 @@ function alias(id: string): VariableAlias {
   return { type: "VARIABLE_ALIAS", id };
 }
 
+/** Alias, or alias with opacity (percent) for transparent tokens. */
+export function aliasWithOpacity(
+  id: string,
+  opacity?: number,
+): VariableAlias | ComposedColor {
+  return opacity === undefined ? alias(id) : { color: alias(id), opacity };
+}
+
+/** True if the current value of a mode already equals `value`. */
+export function isUnchanged(
+  current: unknown,
+  value: Rgba | VariableAlias | ComposedColor,
+) {
+  return "color" in value
+    ? isComposedAliasTo(current, value.color.id, value.opacity)
+    : "type" in value
+      ? isAliasTo(current, value.id)
+      : areColorsEqual(current, value);
+}
+
 /** Sets a value only if it differs. Returns true if it changed. */
 function setValue(
   variable: Variable,
   modeId: string,
-  value: Rgba | VariableAlias,
+  value: Rgba | VariableAlias | ComposedColor,
 ) {
-  const current = variable.valuesByMode[modeId];
-  const unchanged =
-    "type" in value
-      ? isAliasTo(current, value.id)
-      : areColorsEqual(current, value);
-  if (unchanged) return false;
-  variable.setValueForMode(modeId, value);
+  if (isUnchanged(variable.valuesByMode[modeId], value)) return false;
+  // Composed colors are not yet part of the plugin typings.
+  variable.setValueForMode(modeId, value as VariableValue);
   return true;
 }
 
@@ -161,6 +178,9 @@ export async function createDisplayModeVariables(
   log.subsection("Creating Display Mode Variables");
   const varMap = await variablesByName(displayCol);
   const displayVarMap: Record<string, string> = {};
+  // Existing variables that follow a new mapping (other base color or opacity).
+  // They are updated in place, so their IDs and bindings are kept.
+  const remapped: string[] = [];
 
   for (const family of families) {
     const names = namesOf(family);
@@ -176,9 +196,21 @@ export async function createDisplayModeVariables(
         displayCol,
         counter,
       );
-      let changed = setValue(variable, lightModeId, alias(lId));
-      changed = setValue(variable, darkModeId, alias(dId)) || changed;
-      if (changed && !isNew) counter.updated++;
+      let changed = setValue(
+        variable,
+        lightModeId,
+        aliasWithOpacity(lId, ref.lightOpacity),
+      );
+      changed =
+        setValue(
+          variable,
+          darkModeId,
+          aliasWithOpacity(dId, ref.darkOpacity),
+        ) || changed;
+      if (changed && !isNew) {
+        counter.updated++;
+        remapped.push(varPath);
+      }
       setScopes(variable, getScopesForMapping(semantic));
       variable.hiddenFromPublishing = true;
       displayVarMap[varPath] = variable.id;
@@ -186,10 +218,10 @@ export async function createDisplayModeVariables(
   }
 
   log.success(
-    `Processed ${Object.keys(displayVarMap).length} display mode variables`,
+    `Processed ${Object.keys(displayVarMap).length} display mode variables, ${remapped.length} remapped`,
     "createDisplayModeVariables",
   );
-  return displayVarMap;
+  return { displayVarMap, remapped };
 }
 
 export async function createAdaptiveColorVariables(
@@ -377,9 +409,8 @@ export async function handleAnalyze(data: unknown): Promise<AnalyzeResult> {
   };
 }
 
-export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
-  log.section("Starting Import");
-
+/** Selected families, existing foundation and prefixes, shared by plan and import. */
+export async function resolveImportContext(msg: ImportMessage) {
   const theme = parseCustomFamilies(msg.data);
   const families = theme.families.filter((f) => msg.families.includes(f.name));
   if (families.length === 0) {
@@ -394,6 +425,15 @@ export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
     themePrefix,
     variablePrefix: msg.variablePrefix.trim() || themePrefix,
   };
+  return { theme, families, foundation, prefixes };
+}
+
+export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
+  log.section("Starting Import");
+
+  const { theme, families, foundation, prefixes } =
+    await resolveImportContext(msg);
+  const { themePrefix } = prefixes;
   const previousFamilies = (foundation?.families ?? []).map((n) =>
     n.toLowerCase(),
   );
@@ -442,7 +482,7 @@ export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
     namesOf,
     counter,
   );
-  const displayVarMap = await createDisplayModeVariables(
+  const { displayVarMap, remapped } = await createDisplayModeVariables(
     families,
     displayCol,
     lightModeId,
@@ -474,6 +514,7 @@ export async function handleImport(msg: ImportMessage): Promise<ImportResult> {
     created: counter.created,
     updated: counter.updated,
     migrated,
+    remapped,
     addedFamilies: names.filter(
       (n) => !previousFamilies.includes(n.toLowerCase()),
     ),

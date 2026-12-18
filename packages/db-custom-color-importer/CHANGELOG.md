@@ -12,6 +12,32 @@
   marked "(update)" or "(new)" for existing foundations.
 - **Import summary**: created, updated and migrated variables, plus warnings
   (e.g. missing Core Foundation library).
+- **Vibrant base colors**: like the Foundation, every color family gets
+  `vibrant-default`, `vibrant-hovered` and `on-vibrant-default` in
+  `<prefix>-Theme`, read from the Theme Builder export (one value for light
+  and dark, no pressed base color).
+- **Re-pointed variables in the import summary**: existing `<prefix>-Mode`
+  variables were already re-pointed to the mapping of the new file on
+  re-import. The summary now shows their number and links to the release notes
+  of Core v6.8.0. The comparison also covers alias plus opacity, so unchanged
+  transparent variables are not written again.
+- **Warning before importing into another structure**: if the file contains
+  custom colors from an earlier import whose structure differs from the
+  selected file, the plugin shows what would change before anything is
+  written, with "Import anyway" and "Cancel".
+  - The list is computed for the file and kept short: one line with a count
+    per kind of change (e.g. pressed uses the hovered value, new palette steps,
+    new opacity values for transparent colors, vibrant base colors, new and
+    unused base colors). It links to the release notes of Core v6.8.0 for the
+    details.
+  - It also states that variable IDs are kept and bound elements visibly
+    change their colors. For a current Theme Builder export, it names what the
+    optimized Theme Builder changed.
+- **Hint for older exports**: a `*-figma-custom-colors.json` export from the
+  previous Theme Builder shows the recommendation to update the theme in the
+  current Theme Builder and import its new export.
+  - No warning for a first import, the same export again, new families only or
+    "Delete existing color variables".
 
 ### Fixed
 
@@ -24,14 +50,17 @@
   import reports 0 changes.
 - **Theme Builder without pressed state**: the current Theme Builder only
   exports default and hovered. All pressed variables of the Foundation now use
-  the hovered mapping of the file (including `origin/pressed`), instead of
-  warning about a missing base color.
-- **Theme Builder-only tokens**: tokens without a Foundation variable (e.g.
-  `vibrant/*`, `on-vibrant/*`) are ignored instead of warning
-  "could not read …". The Foundation structure stays unchanged.
-  `bg/vibrant/*` and `on-bg/vibrant/*` keep the palette step values from the
-  export. Ignoring the computed `vibrant/*` values is a temporary decision that
-  may change (see README, "Mapping of current Theme Builder exports").
+  the hovered mapping of the file, instead of warning about a missing base
+  color.
+  - For exports without pressed tokens, `origin/pressed` now uses the
+    `origin-*-hovered` base color instead of `origin-*-pressed`.
+- **Theme Builder-only tokens**: tokens without a Foundation variable are
+  ignored instead of warning "could not read …". The Foundation structure
+  stays unchanged.
+- **Vibrant references**: `bg/vibrant/*` and `on-bg/vibrant/*` of the current
+  Theme Builder reference the vibrant base tokens
+  (`{colors.<color>.vibrant.default}`). They are now read instead of warning
+  "could not read …" and falling back to the default mapping.
 - **Grey treated as custom color**: the `grey` family of the new Theme Builder
   is now recognized as a DB default color and excluded from the custom colors.
 
@@ -54,6 +83,23 @@
 - **Fallback mapping** for exports without semantic tokens:
   `on-bg/basic/emphasis-50/default` now uses light `9` / dark `5`, like the
   current Theme Builder (before: `12` / `3`).
+- **Vibrant mapping**: for `theme.tokens.json`, `bg/vibrant/*` and
+  `on-bg/vibrant/*` now use the vibrant base colors instead of palette steps,
+  like the Foundation. Legacy `*-figma-custom-colors.json` exports still use
+  palette steps 9 / 12 / 10 and 1 / 4 / 2 and the old transparent fallback.
+  - Before: `bg/vibrant` steps 9 / 12 / 10, `on-bg/vibrant` steps 1 / 4 / 2
+  - Now: `bg/vibrant/default` → `vibrant-default`, `bg/vibrant/hovered` and
+    `/pressed` → `vibrant-hovered`, `on-bg/vibrant/*` → `on-vibrant-default`
+- **Transparent colors**: `bg/basic/transparent-*` variables are now aliases to
+  step 6 (light) / step 9 (dark) with an opacity in percent, like the
+  Foundation, instead of separate base colors with alpha.
+  - The opacities come from the file, e.g. option 2 of the current Theme
+    Builder: full 16 % / 18 %, semi 16 % / 24 % (hovered and pressed).
+  - Base colors like `transparent-semi-light-hovered` are no longer created.
+    Existing ones stay in the file until "Delete existing color variables" is
+    used.
+- **Plugin window**: larger window, 640 × 760 px instead of 520 × 640 px, for
+  the import summary and the new warning.
 
 - **Variable grouping** (breaking): the theme prefix is now split off as its own
   group instead of being kept flat.

@@ -151,15 +151,34 @@ The plugin maps your custom colors to semantic tokens following this structure:
 
 ### Mapping of current Theme Builder exports
 
-The structure of the Figma Foundation is fixed. The plugin maps the Theme Builder export onto it:
+The structure of the Figma Foundation is fixed. The plugin maps the Theme Builder export onto it and uses the mapping of the file (hovered and pressed share one step):
 
-- **Pressed state**: The Theme Builder only exports `default` and `hovered`. Every `pressed` variable gets the value of its `hovered` counterpart (e.g. `origin/pressed` = `origin/hovered`, `bg/vibrant/pressed` = `bg/vibrant/hovered`).
-- **Vibrant**: The export contains two vibrant sets per color family:
-  - `bg/vibrant/*` and `on-bg/vibrant/*`: palette steps (background 9/12, foreground 1/4). These are imported into the Foundation variables of the same name.
-  - `vibrant/*` and `on-vibrant/default`: hex values computed by the Theme Builder (on-color always `#000000`). There is no Foundation variable for them, so they are ignored.
+- **Pressed state**: The Theme Builder exports `pressed` with the value of `hovered`. If a `pressed` token is missing, the variable gets the mapping of its `hovered` counterpart (e.g. `origin/pressed` = `origin/hovered`).
+- **Vibrant**: Like the Foundation, every color family gets the base colors `vibrant-default`, `vibrant-hovered` and `on-vibrant-default` in `<prefix>-Theme`. They have one value for light and dark mode and no pressed base color. This applies to `theme.tokens.json`. Legacy `*-figma-custom-colors.json` exports still use palette steps 9 / 12 / 10 (`bg/vibrant`) and 1 / 4 / 2 (`on-bg/vibrant`) and the old transparent fallback.
+  - `bg/vibrant/default` uses `vibrant-default`, `bg/vibrant/hovered` and `bg/vibrant/pressed` use `vibrant-hovered`.
+  - `on-bg/vibrant/*` uses `on-vibrant-default` (`#000000`).
+- **Transparent**: `bg/basic/transparent-full/*` and `bg/basic/transparent-semi/*` are aliases to step 6 (light mode) and step 9 (dark mode) with an opacity, like in the Foundation. The opacity comes from the file, e.g. 16 % (light) and 24 % (dark) for `transparent-semi/hovered`.
+- **Other tokens without a Foundation variable** are ignored.
 
-  This is a temporary decision and may change once the DB Theme and the Foundation adopt the new vibrant tokens.
-- **Other tokens without a Foundation variable** are ignored as well.
+### Importing a new file into an existing library
+
+If a file already contains custom colors from an earlier import, the plugin applies the mapping of the new file to them.
+
+**Warning before the import:** If the structure differs from the selected file, the plugin shows a warning before anything is written. It lists what would change in this file:
+
+- Mode variables that are re-pointed, grouped by kind with a count (e.g. pressed states use the hovered value, new palette steps for `bg/basic` or `bg/inverted`, new opacity values for transparent colors, `bg/vibrant` and `on-bg/vibrant` on the new vibrant base colors). The details are in the release notes of Core v6.8.0, which the warning links to.
+- Base colors that are created (e.g. `vibrant-default`, `vibrant-hovered`, `on-vibrant-default`) and base colors from the earlier import that stay unused (e.g. `transparent-*`)
+
+For a current Theme Builder export, the warning names what the optimized Theme Builder changed (more harmonious palettes, optimized vibrant colors). For an older `*-figma-custom-colors.json` export, the plugin recommends updating the theme in the current Theme Builder and importing its new export. This hint also appears after selecting the file and in the import summary.
+
+Choose **"Import anyway"** to continue or **"Cancel"** to keep the file unchanged. There is no warning for a first import, for the same export imported again, for new color families only, or with "Delete existing color variables".
+
+What the import does:
+
+- Existing `<prefix>-Mode` variables are re-pointed to the base color and opacity of the new mapping. Their IDs and bindings are kept, nothing is deleted. Elements bound to them visibly change their colors.
+- Missing variables are created, e.g. the vibrant base colors.
+- The import summary shows the number of re-pointed variables and links to the release notes of Core v6.8.0.
+- Base colors that are no longer used (e.g. `transparent-semi-light-hovered` of earlier imports) stay in `<prefix>-Theme`. Use "Delete existing color variables" to remove them. This gives all variables new IDs.
 
 ## Requirements
 

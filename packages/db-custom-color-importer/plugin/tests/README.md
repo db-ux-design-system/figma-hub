@@ -23,6 +23,7 @@ Tests are co-located with the source files they test:
 - `utils/color.test.ts` - Tests for color conversion utilities
 - `utils/logger.test.ts` - Tests for the logging system
 - `config.test.ts` - Tests for configuration constants and helpers
+- `utils/plan.test.ts` - Tests for the import plan (warning before importing into another structure), using the Figma mock in `tests/figma-mock.ts`
 
 ## Test Coverage
 

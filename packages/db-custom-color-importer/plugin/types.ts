@@ -25,6 +25,20 @@ export interface Rgba {
 export interface SemanticRef {
   light: string;
   dark: string;
+  /** Opacity in percent (0–100) on top of the light base color (transparent tokens). */
+  lightOpacity?: number;
+  /** Opacity in percent (0–100) on top of the dark base color (transparent tokens). */
+  darkOpacity?: number;
+}
+
+/**
+ * Color alias with an opacity override ("composed color" in Figma), as the
+ * transparent variables of the DB UX Core Foundation use it. The opacity is in
+ * percent. Not yet part of @figma/plugin-typings 1.124.0.
+ */
+export interface ComposedColor {
+  color: VariableAlias;
+  opacity: number;
 }
 
 /** Normalized color family, independent of the Theme Builder export format. */
@@ -77,12 +91,36 @@ export interface ImportMessage {
   /** Prefix that is split off family names as own group. */
   variablePrefix: string;
   deleteMissing: boolean;
+  /** The user confirmed the warning of the import plan. */
+  confirmed?: boolean;
+}
+
+/** One kind of change of the import plan, with a few examples. */
+export interface PlanGroup {
+  title: string;
+  count: number;
+  examples: string[];
+}
+
+/**
+ * Structural changes an import would make to custom colors that already exist
+ * in the file. Shown as a warning before anything is written.
+ */
+export interface ImportPlan {
+  /** Number of existing Mode variables that would be re-pointed. */
+  remapped: number;
+  /** Re-pointed Mode variables, grouped by kind of change. */
+  changes: PlanGroup[];
+  /** Base colors that would be created or stay unused. */
+  baseColors: PlanGroup[];
 }
 
 export interface ImportResult {
   created: number;
   updated: number;
   migrated: number;
+  /** Existing Mode variables that now point to another base color or opacity. */
+  remapped: string[];
   addedFamilies: string[];
   updatedFamilies: string[];
   collections: string[];

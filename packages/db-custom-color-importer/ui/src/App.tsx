@@ -4,6 +4,7 @@ import {
   DBCheckbox,
   DBInfotext,
   DBInput,
+  DBLink,
   DBNotification,
   DBStack,
 } from "@db-ux/react-core-components";
@@ -24,10 +25,23 @@ interface ImportResult {
   created: number;
   updated: number;
   migrated: number;
+  remapped: string[];
   addedFamilies: string[];
   updatedFamilies: string[];
   collections: string[];
   warnings: string[];
+}
+
+interface PlanGroup {
+  title: string;
+  count: number;
+  examples: string[];
+}
+
+interface ImportPlan {
+  remapped: number;
+  changes: PlanGroup[];
+  baseColors: PlanGroup[];
 }
 
 type Feedback =
@@ -36,6 +50,70 @@ type Feedback =
 
 const THEME_BUILDER_URL =
   "https://design-system.deutschebahn.com/theme-builder/";
+
+/** Release note that describes the color changes of the current Theme Builder. */
+const RELEASE_NOTE_URL =
+  "https://design-system.deutschebahn.com/documentation/releases/release-notes#core-v6-8-0";
+
+type ExportFormat = "theme-tokens" | "legacy-custom-colors";
+
+/** What the optimized Theme Builder changed, used in the warning and the result. */
+const OPTIMIZED_THEME_BUILDER =
+  "more harmonious palettes and optimized vibrant colors";
+
+function ExternalLink({ href, children }: { href: string; children: string }) {
+  return (
+    <DBLink
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      content="external"
+    >
+      {children}
+    </DBLink>
+  );
+}
+
+const themeBuilderLink = (
+  <ExternalLink href={THEME_BUILDER_URL}>DB UX Theme Builder</ExternalLink>
+);
+const releaseNoteLink = (
+  <ExternalLink href={RELEASE_NOTE_URL}>Release notes Core v6.8.0</ExternalLink>
+);
+
+function ReleaseNoteHint({ optimized = false }: { optimized?: boolean }) {
+  return (
+    <div style={{ inlineSize: "100%" }}>
+      <DBNotification
+        semantic="informational"
+        variant="standalone"
+        linkVariant="block"
+        link={releaseNoteLink}
+      >
+        {optimized && "The colors now follow the optimized Theme Builder. "}
+        All color changes are described in the release notes of Core v6.8.0.
+      </DBNotification>
+    </div>
+  );
+}
+
+function LegacyExportHint() {
+  return (
+    <div style={{ inlineSize: "100%" }}>
+      <DBNotification
+        semantic="informational"
+        variant="standalone"
+        headline="Update recommended"
+        linkVariant="block"
+        link={themeBuilderLink}
+      >
+        This file comes from the previous Theme Builder. Update your theme in
+        the current Theme Builder and import its new export:{" "}
+        {OPTIMIZED_THEME_BUILDER}.
+      </DBNotification>
+    </div>
+  );
+}
 
 const post = (pluginMessage: Record<string, unknown>) =>
   parent.postMessage({ pluginMessage }, "*");
@@ -104,10 +182,12 @@ function FamilyList({ title, names }: { title: string; names: string[] }) {
 
 function ResultView({
   result,
+  format,
   onImportAnother,
   onClose,
 }: {
   result: ImportResult;
+  format?: ExportFormat;
   onImportAnother: () => void;
   onClose: () => void;
 }) {
@@ -139,10 +219,20 @@ function ResultView({
             <dd className="font-bold">{result.migrated}</dd>
           </>
         )}
+        {result.remapped.length > 0 && (
+          <>
+            <dt>Re-pointed to the new mapping</dt>
+            <dd className="font-bold">{result.remapped.length}</dd>
+          </>
+        )}
       </dl>
 
       <FamilyList title="Added" names={result.addedFamilies} />
       <FamilyList title="Updated" names={result.updatedFamilies} />
+      {result.remapped.length > 0 && (
+        <ReleaseNoteHint optimized={format === "theme-tokens"} />
+      )}
+      {format === "legacy-custom-colors" && <LegacyExportHint />}
 
       {result.warnings.length > 0 && (
         <section className="flex flex-col gap-fix-xs">
@@ -169,6 +259,71 @@ function ResultView({
   );
 }
 
+function PlanGroupList({ groups }: { groups: PlanGroup[] }) {
+  return (
+    <ul className="list-disc ml-fix-md text-sm flex flex-col gap-fix-2xs">
+      {groups.map((g) => (
+        <li key={g.title}>
+          {g.title} ({g.count})
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function PlanWarning({
+  plan,
+  format,
+  onConfirm,
+  onCancel,
+}: {
+  plan: ImportPlan;
+  format?: ExportFormat;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <DBStack gap="medium">
+      <div style={{ inlineSize: "100%" }}>
+        <DBNotification
+          semantic="warning"
+          variant="standalone"
+          headline="The color structure of this file differs"
+          ariaLive="polite"
+        >
+          The custom colors in this file come from an earlier import.{" "}
+          {format === "theme-tokens"
+            ? `The selected file was created with the optimized Theme Builder: ${OPTIMIZED_THEME_BUILDER}. The import adapts the existing colors to it.`
+            : "The import adapts them to the selected file."}{" "}
+          Nothing has been changed yet.
+        </DBNotification>
+      </div>
+
+      <section className="flex flex-col gap-fix-xs">
+        <h2 className="text-sm font-bold">What changes</h2>
+        <PlanGroupList groups={[...plan.changes, ...plan.baseColors]} />
+      </section>
+
+      <ReleaseNoteHint />
+      {format === "legacy-custom-colors" && <LegacyExportHint />}
+
+      <DBInfotext semantic="warning" size="small">
+        Variable IDs are kept and nothing is deleted. Elements bound to these
+        variables visibly change their colors.
+      </DBInfotext>
+
+      <div className="flex gap-fix-sm">
+        <DBButton icon="upload" variant="brand" onClick={onConfirm}>
+          Import anyway
+        </DBButton>
+        <DBButton variant="ghost" onClick={onCancel}>
+          Cancel
+        </DBButton>
+      </div>
+    </DBStack>
+  );
+}
+
 function App() {
   const [data, setData] = useState<unknown>(null);
   const [source, setSource] = useState("");
@@ -180,6 +335,8 @@ function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [inputKey, setInputKey] = useState(0);
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const [format, setFormat] = useState<ExportFormat | undefined>();
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -190,6 +347,7 @@ function App() {
           const list: FamilySummary[] = msg.families;
           const custom = list.map((f) => f.name);
           setFamilies(list);
+          setFormat(msg.format);
           setSelected(custom);
           setFoundation(msg.foundation);
           setThemePrefix(
@@ -201,6 +359,11 @@ function App() {
           setIsProcessing(false);
           break;
         }
+        case "confirm-import":
+          setPlan(msg.plan);
+          setIsProcessing(false);
+          window.scrollTo({ top: 0 });
+          break;
         case "import-done":
           setFeedback({ kind: "success", result: msg.result });
           window.scrollTo({ top: 0 });
@@ -238,6 +401,7 @@ function App() {
     setData(null);
     setSource("");
     setFamilies([]);
+    setFormat(undefined);
     setSelected([]);
     if (!file) return;
 
@@ -271,8 +435,11 @@ function App() {
       checked ? [...prev, name] : prev.filter((n) => n !== name),
     );
 
-  const handleImport = () => {
+  // Without confirmation the plugin first checks the structure of the file
+  // and answers with "confirm-import" if it differs.
+  const handleImport = (confirmed = false) => {
     setFeedback(null);
+    setPlan(null);
     setIsProcessing(true);
     post({
       type: "import",
@@ -281,6 +448,7 @@ function App() {
       themePrefix: effectiveThemePrefix,
       variablePrefix,
       deleteMissing,
+      confirmed,
     });
   };
 
@@ -288,9 +456,11 @@ function App() {
     setData(null);
     setSource("");
     setFamilies([]);
+    setFormat(undefined);
     setSelected([]);
     setFeedback(null);
     setDeleteMissing(false);
+    setPlan(null);
     setInputKey((k) => k + 1);
   };
 
@@ -329,7 +499,7 @@ function App() {
 
       <header>
         <h1 className="text-2xl">DB Custom Color Importer</h1>
-        {!isProcessing && !result && (
+        {!isProcessing && !result && !plan && (
           <p className="text-sm">
             Select the ZIP download of the{" "}
             <a
@@ -359,9 +529,17 @@ function App() {
               : "Reading file …"}
           </DBNotification>
         </div>
+      ) : plan ? (
+        <PlanWarning
+          plan={plan}
+          format={format}
+          onConfirm={() => handleImport(true)}
+          onCancel={() => setPlan(null)}
+        />
       ) : result ? (
         <ResultView
           result={result}
+          format={format}
           onImportAnother={resetFile}
           onClose={() => post({ type: "close" })}
         />
@@ -382,6 +560,7 @@ function App() {
           {families.length > 0 && (
             <>
               {source && <p className="text-sm">Imported from: {source}</p>}
+              {format === "legacy-custom-colors" && <LegacyExportHint />}
 
               {prefixLocked ? (
                 <DBInfotext semantic="informational">
@@ -473,7 +652,7 @@ function App() {
                 <DBButton
                   icon="upload"
                   variant="brand"
-                  onClick={handleImport}
+                  onClick={() => handleImport()}
                   disabled={!canImport}
                 >
                   Import variables

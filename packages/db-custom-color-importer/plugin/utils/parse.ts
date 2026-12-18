@@ -6,18 +6,18 @@ import {
   Rgba,
   SemanticRef,
 } from "../types";
-import { parseColor, withAlpha } from "./color";
+import { parseColor } from "./color";
 
 /**
  * Describes how one side (light or dark) of a semantic token is built.
  * `key` is the base color key the semantic token points to.
- * If `from` is set, the base color `key` is derived from base color `from` with `alpha`.
+ * If `opacity` is set (percent), the semantic token uses base color `key` with
+ * this opacity, like the transparent variables of the Foundation.
  * If `value` is set, the base color `key` is a literal color.
  */
 interface SideSpec {
   key: string;
-  from?: string;
-  alpha?: number;
+  opacity?: number;
   value?: Rgba;
 }
 
@@ -40,6 +40,9 @@ const BASE_KEY_ORDER = [
   "origin-dark-hovered",
   "origin-dark-pressed",
   "on-origin-dark-default",
+  "vibrant-default",
+  "vibrant-hovered",
+  "on-vibrant-default",
   "transparent-full-light-default",
   "transparent-full-light-hovered",
   "transparent-full-light-pressed",
@@ -55,22 +58,36 @@ const BASE_KEY_ORDER = [
 ];
 
 /**
- * Transparent colors are derived from scale colors. Used when neither the family
- * nor any other family of the export defines them (legacy behaviour of the Theme Builder).
+ * Transparent colors are scale colors with an opacity (percent). Used when neither
+ * the family nor any other family of the export defines them (legacy behaviour of
+ * the Theme Builder).
  */
-const TRANSPARENT_FALLBACK: Record<string, { step: string; alpha: number }> = {
-  "transparent-full-light-default": { step: "6", alpha: 0 },
-  "transparent-full-light-hovered": { step: "6", alpha: 0.24 },
-  "transparent-full-light-pressed": { step: "6", alpha: 0.32 },
-  "transparent-full-dark-default": { step: "9", alpha: 0 },
-  "transparent-full-dark-hovered": { step: "9", alpha: 0.24 },
-  "transparent-full-dark-pressed": { step: "9", alpha: 0.32 },
-  "transparent-semi-light-default": { step: "6", alpha: 0.08 },
-  "transparent-semi-light-hovered": { step: "6", alpha: 0.24 },
-  "transparent-semi-light-pressed": { step: "6", alpha: 0.32 },
-  "transparent-semi-dark-default": { step: "9", alpha: 0.16 },
-  "transparent-semi-dark-hovered": { step: "9", alpha: 0.24 },
-  "transparent-semi-dark-pressed": { step: "9", alpha: 0.32 },
+const TRANSPARENT_FALLBACK: Record<string, { step: string; opacity: number }> =
+  {
+    "transparent-full-light-default": { step: "6", opacity: 0 },
+    "transparent-full-light-hovered": { step: "6", opacity: 24 },
+    "transparent-full-light-pressed": { step: "6", opacity: 32 },
+    "transparent-full-dark-default": { step: "9", opacity: 0 },
+    "transparent-full-dark-hovered": { step: "9", opacity: 24 },
+    "transparent-full-dark-pressed": { step: "9", opacity: 32 },
+    "transparent-semi-light-default": { step: "6", opacity: 8 },
+    "transparent-semi-light-hovered": { step: "6", opacity: 24 },
+    "transparent-semi-light-pressed": { step: "6", opacity: 32 },
+    "transparent-semi-dark-default": { step: "9", opacity: 16 },
+    "transparent-semi-dark-hovered": { step: "9", opacity: 24 },
+    "transparent-semi-dark-pressed": { step: "9", opacity: 32 },
+  };
+
+/**
+ * Vibrant base tokens of the Theme Builder (`vibrant/<state>`, `on/vibrant/default`)
+ * and their base color keys. Like the Foundation, there is no pressed base token:
+ * a reference to `vibrant/pressed` uses `vibrant-hovered`.
+ */
+const VIBRANT_BASE_KEYS: Record<string, string> = {
+  "vibrant.default": "vibrant-default",
+  "vibrant.hovered": "vibrant-hovered",
+  "vibrant.pressed": "vibrant-hovered",
+  "on.vibrant.default": "on-vibrant-default",
 };
 
 function isObject(value: unknown): value is TokenTree {
@@ -123,7 +140,7 @@ export function toSemanticName(path: string[]): string {
   return segments.join("/");
 }
 
-/** Base color key for a derived (transparent or literal) color, e.g. transparent-semi-light-default. */
+/** Base color key for a literal color, e.g. transparent-semi-light-default. */
 function derivedKey(semanticName: string, side: "light" | "dark") {
   const segments = semanticName.split("/");
   const state = segments.pop() ?? "default";
@@ -190,8 +207,9 @@ function parseSide(
   if (mix) {
     const source = mix[2].match(varPattern);
     if (!source) return undefined;
-    const alpha = Math.round((100 - parseFloat(mix[1])) * 100) / 10000;
-    return { key: derivedKey(semanticName, side), from: source[1], alpha };
+    // "transparent 84%" = 16 % opacity. The Figma API expects percent.
+    const opacity = Math.round((100 - parseFloat(mix[1])) * 100) / 100;
+    return { key: source[1], opacity };
   }
 
   const variable = trimmed.match(new RegExp(`^${varPattern.source}$`));
@@ -224,21 +242,25 @@ function parseSemanticSpecs(
         ["light", "dark"].includes(path[2])
       )
         return;
+      // Vibrant base tokens (vibrant/<state>, on/vibrant/default).
+      if (first === "vibrant" || (first === "on" && second === "vibrant"))
+        return;
 
       const name = toSemanticName(path);
       // The Figma Foundation structure is fixed: tokens without a Foundation
       // variable are ignored.
-      //
-      // Vibrant (temporary decision, may change): the Theme Builder exports two
-      // vibrant sets per family.
-      // - "bg/vibrant/*", "on-bg/vibrant/*": palette steps (bg 9/12, on 1/4).
-      //   Imported into the Foundation variables of the same name.
-      // - "vibrant/*", "on-vibrant/default": hex values computed by the Theme
-      //   Builder (on-color always #000000). No Foundation variable, ignored.
-      // To use the computed values instead, map "vibrant/<state>" to
-      // "bg/vibrant/<state>" and "on-vibrant/default" to "on-bg/vibrant/default"
-      // here. "on-bg/vibrant/hovered" has no counterpart in that set.
       if (!FOUNDATION_SEMANTICS.has(name)) return;
+
+      // Vibrant: "bg/vibrant/*" and "on-bg/vibrant/*" reference the vibrant
+      // base tokens of the family (e.g. {colors.<family>.vibrant.default}),
+      // one value for light and dark. Like the Foundation, they point to the
+      // base colors vibrant-default, vibrant-hovered and on-vibrant-default.
+      const baseKey = vibrantReference(node.$value, familyName);
+      if (baseKey) {
+        specs[name] = { light: { key: baseKey }, dark: { key: baseKey } };
+        return;
+      }
+
       const value = resolver.resolve(node.$value);
       if (typeof value !== "string") return;
       const match = value.trim().match(/^light-dark\(([\s\S]*)\)$/);
@@ -269,9 +291,9 @@ function parseSemanticSpecs(
 
   walk(family, []);
 
-  // The Theme Builder has no pressed state, hovered is its only interaction
-  // state. The Foundation still has pressed variables, so they get the
-  // hovered mapping. Derived colors keep their own pressed base key.
+  // The Theme Builder exports pressed = hovered (or no pressed state at all).
+  // The Foundation still has pressed variables, so missing ones get the
+  // hovered mapping. Literal colors keep their own pressed base key.
   for (const name of FOUNDATION_SEMANTICS) {
     if (!name.endsWith("/pressed") || specs[name]) continue;
     const hovered = specs[name.replace(/\/pressed$/, "/hovered")];
@@ -288,7 +310,16 @@ function parseSemanticSpecs(
 const FOUNDATION_SEMANTICS = new Set(MAPPINGS.map((m) => m.name));
 
 function asPressed(side: SideSpec): SideSpec {
+  if (!side.value) return side;
   return { ...side, key: side.key.replace(/-hovered$/, "-pressed") };
+}
+
+/** Base color key of a reference to a vibrant base token of the same family. */
+function vibrantReference(value: unknown, familyName: string) {
+  if (typeof value !== "string") return undefined;
+  const match = value.trim().match(/^\{colors\.([^.}]+)\.([^}]+)\}$/);
+  if (!match || match[1] !== familyName) return undefined;
+  return VIBRANT_BASE_KEYS[match[2]];
 }
 
 function fallbackSpecs(): Record<string, SemanticSpec> {
@@ -296,7 +327,7 @@ function fallbackSpecs(): Record<string, SemanticSpec> {
   const side = (key: string): SideSpec => {
     const transparent = TRANSPARENT_FALLBACK[key];
     return transparent
-      ? { key, from: transparent.step, alpha: transparent.alpha }
+      ? { key: transparent.step, opacity: transparent.opacity }
       : { key };
   };
   for (const m of MAPPINGS) {
@@ -344,12 +375,20 @@ function readBaseColors(
       base[`origin-${side}-pressed`] = hovered;
     }
   }
+  // Vibrant base tokens, one value for light and dark. The export also has
+  // vibrant/pressed (= hovered); like the Foundation it is not imported.
+  const vibrant = isObject(family.vibrant) ? family.vibrant : {};
+  const onVibrant =
+    isObject(family.on) && isObject(family.on.vibrant) ? family.on.vibrant : {};
+  add("vibrant-default", vibrant.default);
+  add("vibrant-hovered", vibrant.hovered);
+  add("on-vibrant-default", onVibrant.default);
   return base;
 }
 
 /**
- * Applies semantic specs to a family: derives transparent/literal base colors and
- * returns the light/dark base keys per semantic token.
+ * Applies semantic specs to a family: adds literal base colors and returns the
+ * light/dark base keys (and opacities of transparent tokens) per semantic token.
  */
 function applySpecs(
   familyName: string,
@@ -359,24 +398,37 @@ function applySpecs(
 ) {
   const semantics: Record<string, SemanticRef> = {};
   const resolveSide = (spec: SideSpec) => {
-    if (spec.value) {
-      base[spec.key] = spec.value;
-    } else if (spec.from !== undefined) {
-      const source = base[spec.from];
-      if (!source) return undefined;
-      base[spec.key] = withAlpha(source, spec.alpha ?? 1);
-    }
+    if (spec.value) base[spec.key] = spec.value;
     return base[spec.key] ? spec.key : undefined;
   };
 
   for (const name of sortSemantics(Object.keys(specs))) {
-    const light = resolveSide(specs[name].light);
-    const dark = resolveSide(specs[name].dark);
+    const { light: lightSpec, dark: darkSpec } = specs[name];
+    const light = resolveSide(lightSpec);
+    const dark = resolveSide(darkSpec);
     if (light && dark) {
-      semantics[name] = { light, dark };
+      semantics[name] = {
+        light,
+        dark,
+        ...(lightSpec.opacity !== undefined && {
+          lightOpacity: lightSpec.opacity,
+        }),
+        ...(darkSpec.opacity !== undefined && {
+          darkOpacity: darkSpec.opacity,
+        }),
+      };
     } else {
       warnings.push(`${familyName}: missing base color for "${name}".`);
     }
+  }
+
+  // Transparent tokens use a scale color with opacity. Literal transparent
+  // base colors of legacy exports are not referenced any more and skipped.
+  const used = new Set(
+    Object.values(semantics).flatMap(({ light, dark }) => [light, dark]),
+  );
+  for (const key of Object.keys(base)) {
+    if (key.startsWith("transparent-") && !used.has(key)) delete base[key];
   }
   return semantics;
 }

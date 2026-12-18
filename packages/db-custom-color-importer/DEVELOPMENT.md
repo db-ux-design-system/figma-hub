@@ -18,7 +18,7 @@ Stand: 18.12.2026, Branch `fix(db-custom-color-importer)--optimizing-naming` (PR
 - [ ] Review und Merge von PR #498 zu einem späteren Zeitpunkt.
 - [ ] `DB_DEFAULT_FAMILIES` mit neuen Farbfamilien von `@db-ux/db-theme` synchron halten.
 - [ ] `TESTING.md` und `IMPROVEMENTS.md` sind teilweise veraltet (z. B. 53 statt 58 Tests, Rundung auf 2 Nachkommastellen).
-- [ ] Vibrant-Entscheidung prüfen: Der Theme Builder exportiert zusätzlich `vibrant/*` und `on-vibrant/default` (berechnete Hex-Werte). Vorerst ignoriert, Figma bekommt die Stufenwerte aus `bg/vibrant/*`. Umstellen, sobald DB Theme und Foundation die neuen Tokens übernehmen (Kommentar in `plugin/utils/parse.ts`, `parseSemanticSpecs`).
+- [x] Vibrant: Das Plugin legt `vibrant-default`, `vibrant-hovered` und `on-vibrant-default` an, `bg/vibrant/*` und `on-bg/vibrant/*` verweisen darauf (wie in der Core Foundation). Ältere `*-figma-custom-colors.json`-Exporte behalten die Palettenstufen.
 - Bekannte Einschränkung: nur eine Custom Foundation pro Datei.
 - Mapping für aktuelle Theme-Builder-Exporte: `pressed` = `hovered`, weil der Theme Builder keinen Pressed-Zustand mehr exportiert. Details im README.
 

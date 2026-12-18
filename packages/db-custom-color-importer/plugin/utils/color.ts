@@ -31,10 +31,6 @@ export function parseColor(value: unknown): Rgba | undefined {
   return hexToRgba(`#${full}`);
 }
 
-export function withAlpha(color: Rgba, alpha: number): Rgba {
-  return { ...color, a: roundAlpha(alpha) };
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function areColorsEqual(c1: any, c2: any) {
   if (!c1 || !c2) return false;
@@ -48,6 +44,17 @@ export function areColorsEqual(c1: any, c2: any) {
     Math.abs(c1.g - c2.g) < tolerance &&
     Math.abs(c1.b - c2.b) < tolerance &&
     Math.abs((c1.a ?? 1) - (c2.a ?? 1)) < tolerance
+  );
+}
+
+/** True if `value` is an alias to `id` with an opacity override of `opacity` percent. */
+export function isComposedAliasTo(value: unknown, id: string, opacity: number) {
+  if (!value || typeof value !== "object" || !("color" in value)) return false;
+  const composed = value as { color: unknown; opacity: unknown };
+  return (
+    isAliasTo(composed.color, id) &&
+    typeof composed.opacity === "number" &&
+    Math.abs(composed.opacity - opacity) < 0.01
   );
 }
 

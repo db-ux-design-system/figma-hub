@@ -1,10 +1,11 @@
 import { AnalyzeMessage, ImportMessage } from "./types";
 import { MESSAGES } from "./config";
 import { handleAnalyze, handleImport } from "./utils/variables";
+import { planImport } from "./utils/plan";
 import { findFoundation } from "./utils/collections";
 import { log } from "./utils/logger";
 
-figma.showUI(__html__, { width: 520, height: 640 });
+figma.showUI(__html__, { width: 640, height: 760 });
 
 const errorMessage = (e: unknown) =>
   e instanceof Error ? e.message : String(e);
@@ -31,7 +32,16 @@ figma.ui.onmessage = async (
 
   if (msg.type === "import") {
     try {
-      const result = await handleImport(msg as unknown as ImportMessage);
+      const importMsg = msg as unknown as ImportMessage;
+      // Existing custom colors with another structure: ask before writing.
+      if (!importMsg.confirmed) {
+        const plan = await planImport(importMsg);
+        if (plan) {
+          figma.ui.postMessage({ type: "confirm-import", plan });
+          return;
+        }
+      }
+      const result = await handleImport(importMsg);
       figma.notify(MESSAGES.SUCCESS_SYNCED);
       figma.ui.postMessage({
         type: "import-done",
