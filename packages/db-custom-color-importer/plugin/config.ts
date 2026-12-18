@@ -62,6 +62,7 @@ export const DB_DEFAULT_FAMILIES = [
   "brand",
   "lilac",
   "neutral",
+  "grey",
   "yellow",
   "orange",
   "red",

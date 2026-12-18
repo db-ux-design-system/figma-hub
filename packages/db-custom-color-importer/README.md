@@ -149,6 +149,18 @@ The plugin maps your custom colors to semantic tokens following this structure:
 - `origin/` - Origin background colors
 - `on-origin/` - Origin foreground colors
 
+### Mapping of current Theme Builder exports
+
+The structure of the Figma Foundation is fixed. The plugin maps the Theme Builder export onto it:
+
+- **Pressed state**: The Theme Builder only exports `default` and `hovered`. Every `pressed` variable gets the value of its `hovered` counterpart (e.g. `origin/pressed` = `origin/hovered`, `bg/vibrant/pressed` = `bg/vibrant/hovered`).
+- **Vibrant**: The export contains two vibrant sets per color family:
+  - `bg/vibrant/*` and `on-bg/vibrant/*`: palette steps (background 9/12, foreground 1/4). These are imported into the Foundation variables of the same name.
+  - `vibrant/*` and `on-vibrant/default`: hex values computed by the Theme Builder (on-color always `#000000`). There is no Foundation variable for them, so they are ignored.
+
+  This is a temporary decision and may change once the DB Theme and the Foundation adopt the new vibrant tokens.
+- **Other tokens without a Foundation variable** are ignored as well.
+
 ## Requirements
 
 - Valid JSON export from DB UX Theme Builder

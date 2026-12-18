@@ -22,6 +22,18 @@
   `custom`).
 - **Unchanged imports**: values are only written when they differ, so a repeated
   import reports 0 changes.
+- **Theme Builder without pressed state**: the current Theme Builder only
+  exports default and hovered. All pressed variables of the Foundation now use
+  the hovered mapping of the file (including `origin/pressed`), instead of
+  warning about a missing base color.
+- **Theme Builder-only tokens**: tokens without a Foundation variable (e.g.
+  `vibrant/*`, `on-vibrant/*`) are ignored instead of warning
+  "could not read …". The Foundation structure stays unchanged.
+  `bg/vibrant/*` and `on-bg/vibrant/*` keep the palette step values from the
+  export. Ignoring the computed `vibrant/*` values is a temporary decision that
+  may change (see README, "Mapping of current Theme Builder exports").
+- **Grey treated as custom color**: the `grey` family of the new Theme Builder
+  is now recognized as a DB default color and excluded from the custom colors.
 
 - **Incorrect color alias**: `on-bg/vibrant/pressed` referenced the wrong
   Foundation key.

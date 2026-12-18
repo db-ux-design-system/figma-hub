@@ -226,6 +226,19 @@ function parseSemanticSpecs(
         return;
 
       const name = toSemanticName(path);
+      // The Figma Foundation structure is fixed: tokens without a Foundation
+      // variable are ignored.
+      //
+      // Vibrant (temporary decision, may change): the Theme Builder exports two
+      // vibrant sets per family.
+      // - "bg/vibrant/*", "on-bg/vibrant/*": palette steps (bg 9/12, on 1/4).
+      //   Imported into the Foundation variables of the same name.
+      // - "vibrant/*", "on-vibrant/default": hex values computed by the Theme
+      //   Builder (on-color always #000000). No Foundation variable, ignored.
+      // To use the computed values instead, map "vibrant/<state>" to
+      // "bg/vibrant/<state>" and "on-vibrant/default" to "on-bg/vibrant/default"
+      // here. "on-bg/vibrant/hovered" has no counterpart in that set.
+      if (!FOUNDATION_SEMANTICS.has(name)) return;
       const value = resolver.resolve(node.$value);
       if (typeof value !== "string") return;
       const match = value.trim().match(/^light-dark\(([\s\S]*)\)$/);
@@ -255,7 +268,27 @@ function parseSemanticSpecs(
   };
 
   walk(family, []);
+
+  // The Theme Builder has no pressed state, hovered is its only interaction
+  // state. The Foundation still has pressed variables, so they get the
+  // hovered mapping. Derived colors keep their own pressed base key.
+  for (const name of FOUNDATION_SEMANTICS) {
+    if (!name.endsWith("/pressed") || specs[name]) continue;
+    const hovered = specs[name.replace(/\/pressed$/, "/hovered")];
+    if (hovered) {
+      specs[name] = {
+        light: asPressed(hovered.light),
+        dark: asPressed(hovered.dark),
+      };
+    }
+  }
   return specs;
+}
+
+const FOUNDATION_SEMANTICS = new Set(MAPPINGS.map((m) => m.name));
+
+function asPressed(side: SideSpec): SideSpec {
+  return { ...side, key: side.key.replace(/-hovered$/, "-pressed") };
 }
 
 function fallbackSpecs(): Record<string, SemanticSpec> {
@@ -304,6 +337,11 @@ function readBaseColors(
     for (const state of STATES) {
       add(`origin-${side}-${state}`, originSide[state]);
       add(`on-origin-${side}-${state}`, onOriginSide[state]);
+    }
+    // Theme Builder exports without pressed state: pressed = hovered.
+    const hovered = base[`origin-${side}-hovered`];
+    if (!base[`origin-${side}-pressed`] && hovered) {
+      base[`origin-${side}-pressed`] = hovered;
     }
   }
   return base;
